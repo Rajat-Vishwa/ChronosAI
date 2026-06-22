@@ -1,9 +1,13 @@
 from datetime import datetime
 from types import SimpleNamespace
 
-from chronos.analysis.github_metadata import issue_to_evidence, pull_request_to_evidence
+from chronos.analysis.github_metadata import (
+    extract_github_repository_evidence,
+    issue_to_evidence,
+    pull_request_to_evidence,
+)
 from chronos.analysis.jobs import _evidence_url, _github_timeline_events
-from chronos.models import Repository
+from chronos.models import GitHubAccount, Repository, User
 
 
 class FakeLabeled:
@@ -87,3 +91,53 @@ def test_github_metadata_creates_timeline_events() -> None:
             "evidence_local_ids": [evidence.local_id],
         }
     ]
+
+
+def test_github_metadata_uses_repository_specific_account(monkeypatch, db_session) -> None:
+    tokens: list[str] = []
+
+    class FakeGithub:
+        def __init__(self, token: str):
+            tokens.append(token)
+
+        def get_repo(self, full_name: str):
+            return SimpleNamespace(
+                get_pulls=lambda **kwargs: [],
+                get_issues=lambda **kwargs: [],
+            )
+
+    user = User(name="Local Dev")
+    db_session.add(user)
+    db_session.flush()
+    first = GitHubAccount(
+        user_id=user.id,
+        github_id="1",
+        login="first",
+        access_token="first_pat",
+        scopes="pat",
+    )
+    second = GitHubAccount(
+        user_id=user.id,
+        github_id="2",
+        login="second",
+        access_token="second_pat",
+        scopes="pat",
+    )
+    db_session.add_all([first, second])
+    db_session.flush()
+    repo = Repository(
+        user_id=user.id,
+        github_account_id=second.id,
+        name="app",
+        full_name="second/app",
+        private=True,
+        fork=False,
+    )
+    db_session.add(repo)
+    db_session.commit()
+    monkeypatch.setattr("chronos.analysis.github_metadata.Github", FakeGithub)
+
+    evidence = extract_github_repository_evidence(db_session, repo, max_items=10)
+
+    assert evidence == []
+    assert tokens == ["second_pat"]

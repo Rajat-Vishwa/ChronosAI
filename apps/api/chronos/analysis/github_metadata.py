@@ -15,7 +15,7 @@ def extract_github_repository_evidence(
     repository: Repository,
     max_items: int,
 ) -> list[EvidenceCandidate]:
-    account = db.query(GitHubAccount).filter(GitHubAccount.user_id == repository.user_id).first()
+    account = _account_for_repository(db, repository)
     if not account or not account.access_token or not repository.full_name:
         return []
 
@@ -28,6 +28,14 @@ def extract_github_repository_evidence(
     evidence.extend(_pull_request_evidence(repo, max_items=max_items))
     evidence.extend(_issue_evidence(repo, max_items=max_items))
     return evidence
+
+
+def _account_for_repository(db: Session, repository: Repository) -> GitHubAccount | None:
+    if repository.github_account_id:
+        account = db.get(GitHubAccount, repository.github_account_id)
+        if account and account.user_id == repository.user_id:
+            return account
+    return db.query(GitHubAccount).filter(GitHubAccount.user_id == repository.user_id).first()
 
 
 def _pull_request_evidence(repo, max_items: int) -> list[EvidenceCandidate]:
