@@ -97,6 +97,37 @@ def test_career_chat_validates_model_citations(db_session) -> None:
     assert provider.payloads[0]["agent"]["name"] == "career_chat_agent"
 
 
+def test_career_chat_rejects_unsupported_answer_with_valid_citation(db_session) -> None:
+    user = User(name="Memory Dev")
+    db_session.add(user)
+    db_session.flush()
+    evidence = EvidenceItem(
+        user_id=user.id,
+        kind="feature",
+        title="FastAPI auth",
+        summary="Built FastAPI authentication endpoints.",
+    )
+    db_session.add(evidence)
+    db_session.commit()
+    provider = FakeMemoryProvider(
+        {
+            "answer": "You built a TensorFlow recommendation model.",
+            "evidence_ids": [evidence.id],
+        }
+    )
+
+    answer, evidence_ids = answer_career_question(
+        db_session,
+        user,
+        "What AI work did I do?",
+        Settings(CHRONOS_AGENT_ANALYSIS_ENABLED=True),
+        provider=provider,
+    )
+
+    assert "did not include valid citations" in answer
+    assert evidence_ids == [evidence.id]
+
+
 def test_career_output_generation_drops_uncited_items(db_session) -> None:
     user = User(name="Memory Dev")
     db_session.add(user)

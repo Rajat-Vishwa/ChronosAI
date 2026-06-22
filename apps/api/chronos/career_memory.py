@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from chronos.analysis.llm import AgentLLMProvider, get_agent_llm_provider
 from chronos.config import Settings
+from chronos.evidence_guard import claim_supported_by_evidence, claim_text_from_value
 from chronos.memory_index import ensure_evidence_memory_index, rank_evidence
 from chronos.models import EvidenceItem, ProjectSummary, Skill, TimelineEvent, User
 
@@ -36,7 +37,7 @@ def answer_career_question(
     response = provider.generate_json(_load_prompt("career_chat_agent.md"), payload, "heavy")
     evidence_ids = _valid_evidence_ids(response.get("evidence_ids"), allowed_ids)
     answer = str(response.get("answer") or "").strip()
-    if not answer or not evidence_ids:
+    if not answer or not evidence_ids or not _payload_claim_supported(answer, evidence_ids, payload):
         return _fallback_chat_answer(question, payload), payload["rules"]["allowed_evidence_ids"][:5]
     return answer[:8000], evidence_ids
 
@@ -62,7 +63,7 @@ def generate_career_output(
 
     provider = provider or get_agent_llm_provider(settings)
     response = provider.generate_json(_load_prompt("career_output_agent.md"), payload, "heavy")
-    generated = _validated_output(output_type, response, allowed_ids)
+    generated = _validated_output(output_type, response, allowed_ids, payload)
     if generated:
         return generated
     return _fallback_output(output_type, payload)
@@ -101,34 +102,43 @@ def build_memory_payload(db: Session, user: User, question: str, evidence_limit:
 def query_for_question(question: str) -> str:
     return question.strip() or "career memory"
 
-def _validated_output(output_type: str, response: dict, allowed_ids: set[str]) -> dict | None:
+def _validated_output(output_type: str, response: dict, allowed_ids: set[str], payload: dict) -> dict | None:
     evidence_ids = _valid_evidence_ids(response.get("evidence_ids"), allowed_ids)
-    content = _sanitize_content(response.get("content"), allowed_ids)
+    evidence_by_id = _payload_evidence_by_id(payload)
+    content = _sanitize_content(response.get("content"), allowed_ids, evidence_by_id)
     content_evidence_ids = _collect_evidence_ids(content, allowed_ids)
     evidence_ids = _dedupe([*evidence_ids, *content_evidence_ids])
-    if not evidence_ids or content in ({}, [], None):
+    title = str(response.get("title") or f"Generated {output_type.replace('_', ' ')}")[:500]
+    if (
+        not evidence_ids
+        or content in ({}, [], None)
+        or not _payload_claim_supported(claim_text_from_value({"title": title, "content": content}), evidence_ids, payload)
+    ):
         return None
     return {
         "type": output_type,
-        "title": str(response.get("title") or f"Generated {output_type.replace('_', ' ')}")[:500],
+        "title": title,
         "content": content,
         "evidence_ids": evidence_ids,
     }
 
 
-def _sanitize_content(value, allowed_ids: set[str]):
+def _sanitize_content(value, allowed_ids: set[str], evidence_by_id: dict[str, dict] | None = None):
     if isinstance(value, dict):
         clean = {}
         for key, nested in value.items():
             if key in {"evidence_ids", "evidence_local_ids"}:
                 clean["evidence_ids"] = _valid_evidence_ids(nested, allowed_ids)
             else:
-                clean[key] = _sanitize_content(nested, allowed_ids)
+                clean[key] = _sanitize_content(nested, allowed_ids, evidence_by_id)
+        if "evidence_ids" in clean and evidence_by_id:
+            if not _serialized_claim_supported(claim_text_from_value(clean), clean["evidence_ids"], evidence_by_id):
+                clean["evidence_ids"] = []
         return clean
     if isinstance(value, list):
         clean_items = []
         for item in value:
-            clean = _sanitize_content(item, allowed_ids)
+            clean = _sanitize_content(item, allowed_ids, evidence_by_id)
             if isinstance(clean, dict) and "evidence_ids" in clean and not clean["evidence_ids"]:
                 continue
             clean_items.append(clean)
@@ -152,6 +162,29 @@ def _collect_evidence_ids(value, allowed_ids: set[str]) -> list[str]:
 
     walk(value)
     return _dedupe(ids)
+
+
+def _payload_claim_supported(claim: str, evidence_ids: list[str], payload: dict) -> bool:
+    return _serialized_claim_supported(claim, evidence_ids, _payload_evidence_by_id(payload))
+
+
+def _serialized_claim_supported(claim: str, evidence_ids: list[str], evidence_by_id: dict[str, dict]) -> bool:
+    evidence = [evidence_by_id[evidence_id] for evidence_id in evidence_ids if evidence_id in evidence_by_id]
+    if not evidence:
+        return False
+    evidence_texts = [
+        " ".join(
+            str(item.get(key) or "")
+            for key in ("kind", "title", "summary", "file_path", "commit_sha", "snippet")
+        )
+        for item in evidence
+    ]
+    evidence_terms = [term for item in evidence for term in item.get("memory_terms", [])]
+    return claim_supported_by_evidence(claim, evidence_texts, evidence_terms)
+
+
+def _payload_evidence_by_id(payload: dict) -> dict[str, dict]:
+    return {str(item["id"]): item for item in payload.get("evidence", []) if isinstance(item, dict) and item.get("id")}
 
 
 def _fallback_chat_answer(question: str, payload: dict) -> str:

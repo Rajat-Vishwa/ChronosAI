@@ -10,6 +10,8 @@ from chronos.analysis.analyzer import AnalysisResult, EvidenceCandidate, Feature
 from chronos.analysis.context import build_agent_context
 from chronos.analysis.llm import AgentLLMProvider, get_agent_llm_provider
 from chronos.config import Settings
+from chronos.evidence_guard import claim_supported_by_evidence, claim_text_from_value
+from chronos.memory_index import build_evidence_memory_index
 
 
 PROMPT_DIR = Path(__file__).with_name("prompts")
@@ -67,6 +69,7 @@ def run_repository_agents(
 
     context = build_agent_context(repo_path, result, settings)
     allowed_ids = {item.local_id for item in result.evidence}
+    evidence_by_id = {item.local_id: item for item in result.evidence}
     provider = provider or get_agent_llm_provider(settings)
     provider_name = provider.__class__.__name__
 
@@ -95,7 +98,7 @@ def run_repository_agents(
                 error=str(exc),
             )
             continue
-        merge_stats = _merge_response(result, spec.name, response, allowed_ids)
+        merge_stats = _merge_response(result, spec.name, response, allowed_ids, evidence_by_id)
         trace_evidence_local_id = _append_agent_trace(result, spec, response)
         _append_agent_run_trace(
             result,
@@ -121,6 +124,7 @@ def _merge_response(
     agent_name: str,
     response: dict,
     allowed_ids: set[str],
+    evidence_by_id: dict[str, EvidenceCandidate],
 ) -> dict:
     stats = _empty_stats()
     evidence_ids = _valid_ids(response.get("evidence_local_ids", []), allowed_ids)
@@ -128,19 +132,19 @@ def _merge_response(
         evidence_ids = _collect_valid_evidence_ids(response, allowed_ids)
 
     if response.get("purpose") and agent_name == "repository_agent":
-        if evidence_ids:
+        if _claim_supported(response["purpose"], evidence_ids, evidence_by_id):
             result.purpose = str(response["purpose"])[:4000]
             stats["accepted"]["claims"] += 1
         else:
             stats["rejected"]["claims"] += 1
     if response.get("architecture") and agent_name in {"repository_agent", "architecture_agent"}:
-        if evidence_ids:
+        if _claim_supported(response["architecture"], evidence_ids, evidence_by_id):
             result.architecture = str(response["architecture"])[:4000]
             stats["accepted"]["claims"] += 1
         else:
             stats["rejected"]["claims"] += 1
     if response.get("contribution") and agent_name == "contribution_agent":
-        if evidence_ids:
+        if _claim_supported(response["contribution"], evidence_ids, evidence_by_id):
             result.contribution = str(response["contribution"])[:4000]
             stats["accepted"]["claims"] += 1
         else:
@@ -151,7 +155,7 @@ def _merge_response(
             stats["rejected"]["features"] += 1
             continue
         ids = _valid_ids(item.get("evidence_local_ids", evidence_ids), allowed_ids)
-        if not ids:
+        if not ids or not _claim_supported(claim_text_from_value(item), ids, evidence_by_id):
             stats["rejected"]["features"] += 1
             continue
         result.features.append(
@@ -170,7 +174,7 @@ def _merge_response(
             stats["rejected"]["skills"] += 1
             continue
         ids = _valid_ids(item.get("evidence_local_ids", evidence_ids), allowed_ids)
-        if not ids or not item.get("name"):
+        if not ids or not item.get("name") or not _claim_supported(claim_text_from_value(item), ids, evidence_by_id):
             stats["rejected"]["skills"] += 1
             continue
         result.skills.append(
@@ -189,7 +193,7 @@ def _merge_response(
             stats["rejected"]["timeline"] += 1
             continue
         ids = _valid_ids(item.get("evidence_local_ids", evidence_ids), allowed_ids)
-        if not ids:
+        if not ids or not _claim_supported(claim_text_from_value(item), ids, evidence_by_id):
             stats["rejected"]["timeline"] += 1
             continue
         result.timeline.append(
@@ -205,7 +209,7 @@ def _merge_response(
 
     outputs = response.get("outputs")
     if isinstance(outputs, dict):
-        sanitized_outputs, output_stats = _sanitize_outputs(outputs, allowed_ids)
+        sanitized_outputs, output_stats = _sanitize_outputs(outputs, allowed_ids, evidence_by_id)
         stats["accepted"]["outputs"] += output_stats["accepted"]
         stats["rejected"]["outputs"] += output_stats["rejected"]
         if sanitized_outputs:
@@ -414,7 +418,11 @@ def _collect_valid_evidence_ids(value, allowed_ids: set[str]) -> list[str]:
     return ids
 
 
-def _sanitize_outputs(outputs: dict, allowed_ids: set[str]) -> tuple[dict, dict[str, int]]:
+def _sanitize_outputs(
+    outputs: dict,
+    allowed_ids: set[str],
+    evidence_by_id: dict[str, EvidenceCandidate],
+) -> tuple[dict, dict[str, int]]:
     sanitized: dict = {}
     stats = {"accepted": 0, "rejected": 0}
 
@@ -425,7 +433,7 @@ def _sanitize_outputs(outputs: dict, allowed_ids: set[str]) -> tuple[dict, dict[
                 stats["rejected"] += 1
                 continue
             ids = _valid_ids(item.get("evidence_local_ids") or item.get("evidence_ids"), allowed_ids)
-            if not ids:
+            if not ids or not _claim_supported(claim_text_from_value(item), ids, evidence_by_id):
                 stats["rejected"] += 1
                 continue
             clean = dict(item)
@@ -444,7 +452,7 @@ def _sanitize_outputs(outputs: dict, allowed_ids: set[str]) -> tuple[dict, dict[
             stats["rejected"] += 1
             continue
         ids = _valid_ids(item.get("evidence_local_ids") or item.get("evidence_ids"), allowed_ids)
-        if not ids:
+        if not ids or not _claim_supported(claim_text_from_value(item), ids, evidence_by_id):
             stats["rejected"] += 1
             continue
         clean = dict(item)
@@ -454,6 +462,45 @@ def _sanitize_outputs(outputs: dict, allowed_ids: set[str]) -> tuple[dict, dict[
         stats["accepted"] += 1
 
     return sanitized, stats
+
+
+def _claim_supported(
+    claim: str,
+    evidence_ids: list[str],
+    evidence_by_id: dict[str, EvidenceCandidate],
+) -> bool:
+    evidence = [evidence_by_id[evidence_id] for evidence_id in evidence_ids if evidence_id in evidence_by_id]
+    if not evidence:
+        return False
+    evidence_texts = [
+        " ".join(
+            str(value or "")
+            for value in (
+                item.kind,
+                item.title,
+                item.summary,
+                item.file_path,
+                item.commit_sha,
+                item.snippet,
+                item.metadata,
+            )
+        )
+        for item in evidence
+    ]
+    terms = []
+    for item in evidence:
+        terms.extend(
+            build_evidence_memory_index(
+                kind=item.kind,
+                title=item.title,
+                summary=item.summary,
+                file_path=item.file_path,
+                commit_sha=item.commit_sha,
+                snippet=item.snippet,
+                metadata=item.metadata,
+            ).terms
+        )
+    return claim_supported_by_evidence(str(claim), evidence_texts, terms)
 
 
 def _empty_stats() -> dict:

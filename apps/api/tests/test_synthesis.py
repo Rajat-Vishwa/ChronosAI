@@ -56,8 +56,18 @@ def test_career_synthesis_generates_validated_outputs() -> None:
         skills=[{"name": "FastAPI", "evidence_ids": ["ev-2"]}],
         timeline=[],
         evidence=[
-            {"id": "ev-1", "title": "API evidence", "summary": "Built APIs"},
-            {"id": "ev-2", "title": "Skill evidence", "summary": "Used FastAPI"},
+            {
+                "id": "ev-1",
+                "title": "Backend frontend delivery evidence",
+                "summary": "Built repo-backed backend and frontend systems with delivery work.",
+                "memory_terms": ["backend", "frontend", "delivery", "systems"],
+            },
+            {
+                "id": "ev-2",
+                "title": "Skill evidence",
+                "summary": "Used FastAPI to build systems with traceable proof.",
+                "memory_terms": ["fastapi", "systems", "traceable", "proof"],
+            },
         ],
         settings=Settings(CHRONOS_AGENT_ANALYSIS_ENABLED=True),
         provider=provider,

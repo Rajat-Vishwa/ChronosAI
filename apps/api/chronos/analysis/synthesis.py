@@ -6,6 +6,7 @@ from time import perf_counter
 
 from chronos.analysis.llm import AgentLLMProvider, get_agent_llm_provider
 from chronos.config import Settings
+from chronos.evidence_guard import claim_supported_by_evidence, claim_text_from_value
 
 
 PROMPT_DIR = Path(__file__).with_name("prompts")
@@ -54,7 +55,7 @@ def run_career_synthesis(
             error=str(exc),
         )
 
-    outputs, accepted, rejected = _outputs_from_response(response, set(allowed_ids))
+    outputs, accepted, rejected = _outputs_from_response(response, set(allowed_ids), _evidence_by_id(evidence))
     trace = _trace(
         status="completed",
         provider_name=provider.__class__.__name__,
@@ -68,14 +69,22 @@ def run_career_synthesis(
     return outputs, trace
 
 
-def _outputs_from_response(response: dict, allowed_ids: set[str]) -> tuple[list[dict], int, int]:
+def _outputs_from_response(
+    response: dict,
+    allowed_ids: set[str],
+    evidence_by_id: dict[str, dict],
+) -> tuple[list[dict], int, int]:
     accepted = 0
     rejected = 0
     outputs: list[dict] = []
 
-    synthesis_content = _synthesis_content(response, allowed_ids)
+    synthesis_content = _synthesis_content(response, allowed_ids, evidence_by_id)
     synthesis_evidence_ids = _collect_evidence_ids(synthesis_content, allowed_ids)
-    if synthesis_evidence_ids:
+    if synthesis_evidence_ids and _claim_supported(
+        claim_text_from_value(synthesis_content),
+        synthesis_evidence_ids,
+        evidence_by_id,
+    ):
         outputs.append(
             {
                 "type": "agent_career_synthesis",
@@ -99,9 +108,9 @@ def _outputs_from_response(response: dict, allowed_ids: set[str]) -> tuple[list[
         content = response_outputs.get(key)
         if not content:
             continue
-        sanitized = _sanitize_content(content, allowed_ids)
+        sanitized = _sanitize_content(content, allowed_ids, evidence_by_id)
         evidence_ids = _collect_evidence_ids(sanitized, allowed_ids)
-        if not evidence_ids:
+        if not evidence_ids or not _claim_supported(claim_text_from_value(sanitized), evidence_ids, evidence_by_id):
             rejected += 1
             continue
         outputs.append(
@@ -117,11 +126,11 @@ def _outputs_from_response(response: dict, allowed_ids: set[str]) -> tuple[list[
     return outputs, accepted, rejected
 
 
-def _synthesis_content(response: dict, allowed_ids: set[str]) -> dict:
+def _synthesis_content(response: dict, allowed_ids: set[str], evidence_by_id: dict[str, dict]) -> dict:
     content = {
         "summary": str(response.get("summary") or "")[:4000],
         "positioning": str(response.get("positioning") or "")[:2000],
-        "themes": _sanitize_content(response.get("themes") or [], allowed_ids),
+        "themes": _sanitize_content(response.get("themes") or [], allowed_ids, evidence_by_id),
         "evidence_ids": _valid_evidence_ids(response.get("evidence_ids"), allowed_ids),
     }
     if not content["evidence_ids"]:
@@ -130,19 +139,25 @@ def _synthesis_content(response: dict, allowed_ids: set[str]) -> dict:
     return content
 
 
-def _sanitize_content(value, allowed_ids: set[str]):
+def _sanitize_content(value, allowed_ids: set[str], evidence_by_id: dict[str, dict]):
     if isinstance(value, dict):
         clean = {}
         for key, nested in value.items():
             if key in {"evidence_ids", "evidence_local_ids"}:
                 clean["evidence_ids"] = _valid_evidence_ids(nested, allowed_ids)
             else:
-                clean[key] = _sanitize_content(nested, allowed_ids)
+                clean[key] = _sanitize_content(nested, allowed_ids, evidence_by_id)
+        if "evidence_ids" in clean and not _claim_supported(
+            claim_text_from_value(clean),
+            clean["evidence_ids"],
+            evidence_by_id,
+        ):
+            clean["evidence_ids"] = []
         return clean
     if isinstance(value, list):
         items = []
         for item in value:
-            clean = _sanitize_content(item, allowed_ids)
+            clean = _sanitize_content(item, allowed_ids, evidence_by_id)
             if isinstance(clean, dict) and "evidence_ids" in clean and not clean["evidence_ids"]:
                 continue
             items.append(clean)
@@ -188,6 +203,25 @@ def _allowed_ids(
             *[evidence_id for event in timeline for evidence_id in event.get("evidence_ids", [])],
         ]
     )
+
+
+def _evidence_by_id(evidence: list[dict]) -> dict[str, dict]:
+    return {str(item["id"]): item for item in evidence if item.get("id")}
+
+
+def _claim_supported(claim: str, evidence_ids: list[str], evidence_by_id: dict[str, dict]) -> bool:
+    evidence = [evidence_by_id[evidence_id] for evidence_id in evidence_ids if evidence_id in evidence_by_id]
+    if not evidence:
+        return False
+    evidence_texts = [
+        " ".join(
+            str(item.get(key) or "")
+            for key in ("kind", "title", "summary", "file_path", "commit_sha", "snippet")
+        )
+        for item in evidence
+    ]
+    evidence_terms = [term for item in evidence for term in item.get("memory_terms", [])]
+    return claim_supported_by_evidence(claim, evidence_texts, evidence_terms)
 
 
 def _valid_evidence_ids(values, allowed_ids: set[str]) -> list[str]:
