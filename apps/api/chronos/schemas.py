@@ -70,6 +70,7 @@ class EvidenceOut(BaseModel):
     url: str | None
     snippet: str | None
     occurred_at: datetime | None
+    memory_terms: list[str]
 
 
 class ProjectSummaryOut(BaseModel):

@@ -25,6 +25,7 @@ export type Evidence = {
   url: string | null;
   snippet: string | null;
   occurred_at: string | null;
+  memory_terms: string[];
 };
 
 export type ProjectSummary = {

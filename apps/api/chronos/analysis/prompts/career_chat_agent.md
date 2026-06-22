@@ -8,3 +8,4 @@ Rules:
 - If the memory does not support an answer, say what repository analysis is missing.
 - Do not invent metrics, employers, production outcomes, leadership, or team size unless evidence supports them.
 - Prefer concrete code, commits, files, tests, CI, and agent findings over vague repository labels.
+- Treat `memory_terms` as retrieval hints only; cite the underlying evidence ID, not the term list itself.

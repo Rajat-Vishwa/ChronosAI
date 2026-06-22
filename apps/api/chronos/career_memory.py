@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from sqlalchemy.orm import Session
 
 from chronos.analysis.llm import AgentLLMProvider, get_agent_llm_provider
 from chronos.config import Settings
+from chronos.memory_index import ensure_evidence_memory_index, rank_evidence
 from chronos.models import EvidenceItem, ProjectSummary, Skill, TimelineEvent, User
 
 
@@ -69,7 +69,9 @@ def generate_career_output(
 
 
 def build_memory_payload(db: Session, user: User, question: str, evidence_limit: int = 24) -> dict:
-    evidence = _rank_evidence(_evidence(db, user), question, evidence_limit)
+    all_evidence = _evidence(db, user)
+    ensure_evidence_memory_index(db, all_evidence)
+    evidence = rank_evidence(all_evidence, question, evidence_limit)
     projects = [_serialize_project(project) for project in _projects(db, user)]
     skills = [_serialize_skill(skill) for skill in _skills(db, user)]
     timeline = [_serialize_timeline_event(event) for event in _timeline(db, user)]
@@ -98,33 +100,6 @@ def build_memory_payload(db: Session, user: User, question: str, evidence_limit:
 
 def query_for_question(question: str) -> str:
     return question.strip() or "career memory"
-
-
-def _rank_evidence(evidence: list[EvidenceItem], query: str, limit: int) -> list[EvidenceItem]:
-    terms = _tokens(query)
-    scored = []
-    for index, item in enumerate(evidence):
-        haystack = " ".join(
-            str(value or "")
-            for value in (
-                item.kind,
-                item.title,
-                item.summary,
-                item.file_path,
-                item.commit_sha,
-                item.snippet,
-            )
-        ).lower()
-        score = sum(4 if term in haystack else 0 for term in terms)
-        if item.kind == "agent_analysis":
-            score += 2
-        if item.file_path:
-            score += 1
-        score += max(0, 10 - index) * 0.01
-        scored.append((score, index, item))
-    scored.sort(key=lambda row: (-row[0], row[1]))
-    return [item for _, _, item in scored[:limit]]
-
 
 def _validated_output(output_type: str, response: dict, allowed_ids: set[str]) -> dict | None:
     evidence_ids = _valid_evidence_ids(response.get("evidence_ids"), allowed_ids)
@@ -312,6 +287,7 @@ def _serialize_evidence(item: EvidenceItem) -> dict:
         "url": item.url,
         "snippet": (item.snippet or "")[:1800],
         "occurred_at": item.occurred_at.isoformat() if item.occurred_at else None,
+        "memory_terms": (item.memory_terms or [])[:25],
     }
 
 
@@ -365,11 +341,6 @@ def _dedupe(values) -> list[str]:
             seen.add(value)
             result.append(value)
     return result
-
-
-def _tokens(text: str) -> list[str]:
-    return [token for token in re.findall(r"[a-z0-9][a-z0-9_\-+.]{2,}", text.lower()) if token]
-
 
 def _load_prompt(name: str) -> str:
     return (PROMPT_DIR / name).read_text(encoding="utf-8")

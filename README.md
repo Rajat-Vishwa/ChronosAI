@@ -69,6 +69,8 @@ Set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. Public repositories use `publ
 
 Chronos runs prompt-driven repository agents during analysis. The deterministic scanner first extracts git, diff, file-evolution, code-structure, dependency, package-script, test-config, CI/CD, Docker/compose, snippet, PR, and issue evidence. Then specialized agents read that evidence and return structured JSON that is merged back into projects, skills, timelines, outputs, and evidence traces.
 
+Stored evidence also gets a local memory index (`memory_terms` plus a compact deterministic vector) so career chat and output generation can retrieve relevant evidence semantically even when the user's question uses different wording than the original commit or file evidence. This is dependency-free for local runs and can later be swapped for pgvector/OpenAI embeddings without changing the evidence rule.
+
 Prompt files live in:
 
 ```text

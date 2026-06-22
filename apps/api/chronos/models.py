@@ -103,6 +103,8 @@ class EvidenceItem(Base):
     snippet: Mapped[str | None] = mapped_column(Text, nullable=True)
     occurred_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     evidence_metadata: Mapped[dict] = mapped_column(JSON, default=dict)
+    memory_terms: Mapped[list[str]] = mapped_column(JSON, default=list)
+    memory_vector: Mapped[list[float]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc)
 
 

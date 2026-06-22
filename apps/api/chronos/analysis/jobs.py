@@ -19,6 +19,7 @@ from chronos.analysis.github_metadata import extract_github_repository_evidence
 from chronos.analysis.synthesis import run_career_synthesis
 from chronos.config import get_settings
 from chronos.db import SessionLocal
+from chronos.memory_index import build_evidence_memory_index
 from chronos.models import (
     AnalysisJob,
     EvidenceItem,
@@ -202,6 +203,15 @@ def _github_timeline_events(evidence) -> list[dict]:
 def _persist_evidence(db: Session, job: AnalysisJob, repository: Repository, result) -> dict[str, str]:
     evidence_map: dict[str, str] = {}
     for candidate in result.evidence:
+        memory_index = build_evidence_memory_index(
+            kind=candidate.kind,
+            title=candidate.title,
+            summary=candidate.summary,
+            file_path=candidate.file_path,
+            commit_sha=candidate.commit_sha,
+            snippet=candidate.snippet,
+            metadata=candidate.metadata,
+        )
         item = EvidenceItem(
             user_id=job.user_id,
             repository_id=repository.id,
@@ -216,6 +226,8 @@ def _persist_evidence(db: Session, job: AnalysisJob, repository: Repository, res
             snippet=candidate.snippet,
             occurred_at=candidate.occurred_at,
             evidence_metadata=candidate.metadata,
+            memory_terms=memory_index.terms,
+            memory_vector=memory_index.vector,
         )
         db.add(item)
         db.flush()

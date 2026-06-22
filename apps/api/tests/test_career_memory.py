@@ -35,6 +35,34 @@ def test_memory_payload_ranks_relevant_evidence(db_session) -> None:
     payload = build_memory_payload(db_session, user, "queue redis worker")
 
     assert payload["evidence"][0]["id"] == redis.id
+    db_session.refresh(redis)
+    assert redis.memory_terms
+    assert redis.memory_vector
+
+
+def test_memory_payload_uses_semantic_terms_when_exact_words_differ(db_session) -> None:
+    user = User(name="Memory Dev")
+    db_session.add(user)
+    db_session.flush()
+    auth = EvidenceItem(
+        user_id=user.id,
+        kind="code_structure",
+        title="JWT session middleware",
+        summary="Implemented identity flow with token validation and protected route handling.",
+    )
+    react = EvidenceItem(
+        user_id=user.id,
+        kind="feature",
+        title="React theme panel",
+        summary="Implemented frontend color preferences.",
+    )
+    db_session.add_all([react, auth])
+    db_session.commit()
+
+    payload = build_memory_payload(db_session, user, "login security work")
+
+    assert payload["evidence"][0]["id"] == auth.id
+    assert "authentication" in payload["evidence"][0]["memory_terms"]
 
 
 def test_career_chat_validates_model_citations(db_session) -> None:

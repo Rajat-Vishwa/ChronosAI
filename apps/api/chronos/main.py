@@ -14,6 +14,7 @@ from chronos.career_memory import answer_career_question, generate_career_output
 from chronos.config import Settings, get_settings
 from chronos.db import get_db, init_db
 from chronos.github import build_login_url, exchange_code_for_token, seed_demo_repositories, sync_github_account, sync_repositories
+from chronos.memory_index import ensure_evidence_memory_index
 from chronos.models import (
     AnalysisJob,
     ChatMessage,
@@ -198,6 +199,7 @@ def career_profile(
     skills = _skills(db, user)
     timeline = _timeline(db, user)
     evidence = _evidence(db, user)
+    ensure_evidence_memory_index(db, evidence)
     outputs = _outputs(db, user)
     scorecard = {
         "years": _estimate_years(timeline),

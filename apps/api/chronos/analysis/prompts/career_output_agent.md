@@ -8,3 +8,4 @@ Rules:
 - Match the requested output type exactly.
 - Do not invent quantified impact, employers, production usage, leadership, or collaboration unless evidence supports it.
 - Prefer specific engineering actions, architecture, tests, DevOps work, and feature reconstruction grounded in evidence.
+- Use `memory_terms` only to understand why evidence was retrieved; final claims must be grounded in the evidence text and IDs.

@@ -593,6 +593,15 @@ function EvidenceDrawer({ evidence, onClose }: { evidence: Evidence | null; onCl
           {evidence.commit_sha ? <InfoRow label="Commit" value={evidence.commit_sha.slice(0, 12)} /> : null}
           <InfoRow label="Evidence" value={evidence.id} />
         </div>
+        {evidence.memory_terms?.length ? (
+          <div className="mt-4 flex flex-wrap gap-2">
+            {evidence.memory_terms.slice(0, 12).map((term) => (
+              <span key={term} className="rounded-full border border-chronos-line px-2 py-1 text-xs text-chronos-muted">
+                {term}
+              </span>
+            ))}
+          </div>
+        ) : null}
         {evidence.url ? (
           <a href={evidence.url} target="_blank" rel="noreferrer" className="mt-4 inline-flex items-center gap-2 text-sm text-chronos-blue">
             Open source evidence <ExternalLink className="h-3.5 w-3.5" />
