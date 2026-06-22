@@ -1,0 +1,132 @@
+export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+export type Repository = {
+  id: number;
+  name: string;
+  full_name: string;
+  description: string | null;
+  private: boolean;
+  fork: boolean;
+  html_url: string | null;
+  default_branch: string | null;
+  language: string | null;
+  stars: number;
+  selected: boolean;
+  pushed_at: string | null;
+};
+
+export type Evidence = {
+  id: string;
+  kind: string;
+  title: string;
+  summary: string;
+  file_path: string | null;
+  commit_sha: string | null;
+  url: string | null;
+  snippet: string | null;
+  occurred_at: string | null;
+};
+
+export type ProjectSummary = {
+  id: string;
+  repository_id: number | null;
+  title: string;
+  description: string;
+  architecture: string;
+  contribution: string;
+  tech_stack: string[];
+  achievements: Array<{
+    title: string;
+    summary: string;
+    category: string;
+    technologies: string[];
+    evidence_ids: string[];
+  }>;
+  evidence_ids: string[];
+  created_at: string;
+};
+
+export type Skill = {
+  id: string;
+  name: string;
+  category: string;
+  level: string;
+  confidence: number;
+  evidence_ids: string[];
+  project_ids: string[];
+};
+
+export type TimelineEvent = {
+  id: string;
+  title: string;
+  summary: string;
+  period_start: string | null;
+  period_end: string | null;
+  technologies: string[];
+  evidence_ids: string[];
+};
+
+export type GeneratedOutput = {
+  id: string;
+  type: string;
+  title: string;
+  content: unknown;
+  evidence_ids: string[];
+  created_at: string;
+};
+
+export type CareerProfile = {
+  user: { id: number; name: string; email: string | null; avatar_url?: string | null };
+  scorecard: { years: number; projects: number; skills: number; evidence: number; advanced_skills: number };
+  projects: ProjectSummary[];
+  skills: Skill[];
+  timeline: TimelineEvent[];
+  outputs: GeneratedOutput[];
+  evidence: Evidence[];
+};
+
+export type AnalysisJob = {
+  id: string;
+  status: "queued" | "running" | "completed" | "failed";
+  progress: number;
+  message: string;
+  repository_ids: number[];
+  trace: Array<{ at: string; status: string; message: string; progress: number }>;
+  error: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+};
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${API_URL}${path}`, {
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {})
+    },
+    ...init
+  });
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(detail || response.statusText);
+  }
+  return response.json() as Promise<T>;
+}
+
+export const api = {
+  repos: () => request<Repository[]>("/repos"),
+  profile: () => request<CareerProfile>("/career/profile"),
+  startJob: (repositoryIds: number[]) =>
+    request<AnalysisJob>("/analysis/jobs", {
+      method: "POST",
+      body: JSON.stringify({ repository_ids: repositoryIds })
+    }),
+  job: (id: string) => request<AnalysisJob>(`/analysis/jobs/${id}`),
+  chat: (message: string) =>
+    request<{ answer: string; evidence_ids: string[] }>("/chat", {
+      method: "POST",
+      body: JSON.stringify({ message })
+    })
+};
+

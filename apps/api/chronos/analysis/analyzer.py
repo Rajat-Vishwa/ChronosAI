@@ -1,0 +1,550 @@
+from __future__ import annotations
+
+import json
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+from git import Repo
+
+IGNORED_DIRS = {
+    ".git",
+    ".next",
+    ".venv",
+    "__pycache__",
+    "node_modules",
+    "dist",
+    "build",
+    "coverage",
+    "target",
+}
+
+
+@dataclass
+class EvidenceCandidate:
+    kind: str
+    title: str
+    summary: str
+    source_id: str | None = None
+    file_path: str | None = None
+    commit_sha: str | None = None
+    snippet: str | None = None
+    occurred_at: datetime | None = None
+    metadata: dict = field(default_factory=dict)
+    local_id: str = field(default_factory=lambda: f"ev_{uuid4().hex[:10]}")
+
+
+@dataclass
+class FeatureFinding:
+    title: str
+    summary: str
+    evidence_local_ids: list[str]
+    technologies: list[str] = field(default_factory=list)
+    category: str = "Feature"
+
+
+@dataclass
+class AnalysisResult:
+    repository_name: str
+    purpose: str
+    tech_stack: list[str]
+    architecture: str
+    contribution: str
+    features: list[FeatureFinding]
+    skills: list[dict]
+    timeline: list[dict]
+    evidence: list[EvidenceCandidate]
+    ownership: dict
+
+
+def analyze_repository(repo_path: Path, repo_name: str, description: str | None = None) -> AnalysisResult:
+    repo_path = Path(repo_path)
+    evidence: list[EvidenceCandidate] = []
+    files = _tracked_files(repo_path)
+    stack, stack_evidence = detect_stack(repo_path, files)
+    evidence.extend(stack_evidence)
+
+    commit_evidence, ownership, month_activity = extract_git_history(repo_path)
+    evidence.extend(commit_evidence)
+
+    feature_findings, feature_evidence = infer_features(repo_path, files, stack)
+    evidence.extend(feature_evidence)
+    local_by_key = {item.source_id or item.file_path or item.title: item.local_id for item in evidence}
+    for feature in feature_findings:
+        if not feature.evidence_local_ids:
+            matches = [
+                item.local_id
+                for item in evidence
+                if item.kind in {"file", "manifest", "devops", "test", "feature"}
+            ][:3]
+            feature.evidence_local_ids = matches
+
+    purpose = infer_purpose(repo_name, description, stack, feature_findings)
+    architecture = infer_architecture(stack, files, feature_findings)
+    contribution = infer_contribution(ownership, feature_findings)
+    skills = infer_skills(stack, feature_findings, evidence)
+    timeline = infer_timeline(month_activity, feature_findings, evidence)
+
+    if not feature_findings:
+        fallback_ids = [item.local_id for item in evidence[:3]]
+        feature_findings.append(
+            FeatureFinding(
+                title="Maintained and evolved the repository",
+                summary="Chronos found repository structure and history evidence but no single dominant feature pattern.",
+                evidence_local_ids=fallback_ids,
+                technologies=stack[:4],
+                category="Maintenance",
+            )
+        )
+
+    return AnalysisResult(
+        repository_name=repo_name,
+        purpose=purpose,
+        tech_stack=stack,
+        architecture=architecture,
+        contribution=contribution,
+        features=feature_findings,
+        skills=skills,
+        timeline=timeline,
+        evidence=evidence,
+        ownership=ownership,
+    )
+
+
+def analyze_metadata_only(repo_name: str, description: str | None, language: str | None) -> AnalysisResult:
+    tech_stack = [language] if language else []
+    ev = EvidenceCandidate(
+        kind="repository",
+        title=f"{repo_name} repository metadata",
+        summary=description or "Repository metadata was available, but the code could not be cloned.",
+        source_id=repo_name,
+        metadata={"metadata_only": True},
+    )
+    feature = FeatureFinding(
+        title=f"Owned work in {repo_name}",
+        summary=description or "Repository selected for career reconstruction.",
+        evidence_local_ids=[ev.local_id],
+        technologies=tech_stack,
+        category="Repository",
+    )
+    return AnalysisResult(
+        repository_name=repo_name,
+        purpose=description or f"{repo_name} software project",
+        tech_stack=tech_stack,
+        architecture="Architecture could not be inspected because the raw code was unavailable.",
+        contribution="Contribution requires a successful clone for deeper ownership analysis.",
+        features=[feature],
+        skills=[
+            {
+                "name": language,
+                "category": "Language",
+                "level": "Beginner",
+                "confidence": 0.35,
+                "evidence_local_ids": [ev.local_id],
+            }
+        ]
+        if language
+        else [],
+        timeline=[],
+        evidence=[ev],
+        ownership={},
+    )
+
+
+def detect_stack(repo_path: Path, files: list[Path]) -> tuple[list[str], list[EvidenceCandidate]]:
+    stack: set[str] = set()
+    evidence: list[EvidenceCandidate] = []
+    names = {str(path).replace("\\", "/") for path in files}
+    suffixes = Counter(path.suffix.lower() for path in files)
+
+    extension_map = {
+        ".py": "Python",
+        ".ts": "TypeScript",
+        ".tsx": "React",
+        ".js": "JavaScript",
+        ".jsx": "React",
+        ".go": "Go",
+        ".rs": "Rust",
+        ".java": "Java",
+        ".cs": "C#",
+        ".cpp": "C++",
+        ".c": "C",
+        ".sql": "SQL",
+    }
+    for suffix, tech in extension_map.items():
+        if suffixes[suffix]:
+            stack.add(tech)
+
+    manifest_readers = {
+        "package.json": _read_package_json,
+        "pyproject.toml": _read_python_manifest,
+        "requirements.txt": _read_requirements,
+        "Dockerfile": lambda path: ["Docker"],
+        "docker-compose.yml": lambda path: ["Docker Compose"],
+        "docker-compose.yaml": lambda path: ["Docker Compose"],
+    }
+
+    for manifest, reader in manifest_readers.items():
+        if manifest in names:
+            techs = reader(repo_path / manifest)
+            stack.update(techs)
+            evidence.append(
+                EvidenceCandidate(
+                    kind="manifest",
+                    title=f"Detected {', '.join(techs) or manifest}",
+                    summary=f"{manifest} indicates usage of {', '.join(techs) or 'project dependencies'}.",
+                    file_path=manifest,
+                    snippet=_safe_read(repo_path / manifest, 900),
+                    metadata={"technologies": techs},
+                )
+            )
+
+    if any(name.startswith(".github/workflows/") for name in names):
+        stack.add("GitHub Actions")
+        evidence.append(
+            EvidenceCandidate(
+                kind="devops",
+                title="Detected GitHub Actions CI/CD",
+                summary="Workflow files under .github/workflows indicate automated CI/CD experience.",
+                file_path=".github/workflows",
+                metadata={"technologies": ["GitHub Actions"]},
+            )
+        )
+
+    if any("test" in path.parts or path.name.startswith("test_") or path.name.endswith(".spec.ts") for path in files):
+        stack.add("Testing")
+        evidence.append(
+            EvidenceCandidate(
+                kind="test",
+                title="Detected automated tests",
+                summary="Test files indicate quality engineering and verification work.",
+                metadata={"technologies": ["Testing"]},
+            )
+        )
+
+    ordered = sorted(stack, key=lambda value: (value not in {"Python", "TypeScript", "React"}, value))
+    return ordered, evidence
+
+
+def extract_git_history(repo_path: Path, max_commits: int = 500) -> tuple[list[EvidenceCandidate], dict, dict]:
+    evidence: list[EvidenceCandidate] = []
+    ownership: Counter[str] = Counter()
+    month_activity: dict[str, dict] = defaultdict(lambda: {"commits": 0, "files": Counter(), "evidence": []})
+    try:
+        repo = Repo(repo_path)
+    except Exception:
+        return evidence, {}, {}
+
+    for commit in repo.iter_commits(max_count=max_commits):
+        author = commit.author.email or commit.author.name or "unknown"
+        ownership[author] += 1
+        stats = commit.stats.files
+        changed_files = list(stats.keys())[:8]
+        occurred_at = datetime.fromtimestamp(commit.committed_date, UTC).replace(tzinfo=None)
+        month = occurred_at.strftime("%Y-%m")
+        month_activity[month]["commits"] += 1
+        month_activity[month]["files"].update(changed_files)
+        ev = EvidenceCandidate(
+            kind="commit",
+            title=commit.summary[:180] or "Code change",
+            summary=f"Changed {len(stats)} files: {', '.join(changed_files[:5])}.",
+            source_id=commit.hexsha,
+            commit_sha=commit.hexsha,
+            occurred_at=occurred_at,
+            metadata={"files": changed_files, "author": author},
+        )
+        month_activity[month]["evidence"].append(ev.local_id)
+        evidence.append(ev)
+
+    return evidence, dict(ownership), month_activity
+
+
+def infer_features(repo_path: Path, files: list[Path], stack: list[str]) -> tuple[list[FeatureFinding], list[EvidenceCandidate]]:
+    evidence: list[EvidenceCandidate] = []
+    findings: list[FeatureFinding] = []
+    normalized = [(path, str(path).replace("\\", "/").lower()) for path in files]
+
+    patterns = [
+        (
+            "Authentication and identity flows",
+            ["auth", "login", "oauth", "session", "jwt", "clerk"],
+            "Implemented authentication, session, or identity-management surfaces.",
+            "Security",
+        ),
+        (
+            "API service surface",
+            ["api", "router", "endpoint", "controller", "fastapi", "route.ts"],
+            "Built backend API routes or service endpoints.",
+            "Backend",
+        ),
+        (
+            "Background jobs and asynchronous processing",
+            ["worker", "queue", "celery", "rq", "job", "task"],
+            "Added job processing or asynchronous orchestration components.",
+            "Backend",
+        ),
+        (
+            "Realtime or streaming interfaces",
+            ["websocket", "socket", "stream", "sse"],
+            "Worked on realtime, websocket, or streaming communication.",
+            "Realtime",
+        ),
+        (
+            "Data persistence and migrations",
+            ["migration", "schema", "model", "database", "sqlalchemy", "prisma"],
+            "Designed persistence models, schemas, or database migration surfaces.",
+            "Data",
+        ),
+        (
+            "Frontend product interface",
+            ["component", "dashboard", "page.tsx", "app/", "views", "ui/"],
+            "Built product-facing interface components and dashboard screens.",
+            "Frontend",
+        ),
+        (
+            "AI and agent workflows",
+            ["agent", "llm", "openai", "anthropic", "embedding", "vector"],
+            "Implemented AI, LLM, agent, embedding, or retrieval-oriented workflows.",
+            "AI",
+        ),
+        (
+            "Infrastructure and deployment",
+            ["docker", "compose", "terraform", "kubernetes", ".github/workflows", "deploy"],
+            "Added infrastructure, deployment, or CI/CD automation.",
+            "DevOps",
+        ),
+        (
+            "Automated testing coverage",
+            ["test", "spec", "pytest", "vitest", "playwright"],
+            "Built automated tests and verification coverage.",
+            "Quality",
+        ),
+    ]
+
+    for title, needles, summary, category in patterns:
+        matched_paths = [path for path, text in normalized if any(needle in text for needle in needles)]
+        if not matched_paths:
+            continue
+        local_ids: list[str] = []
+        for path in matched_paths[:4]:
+            relative = str(path).replace("\\", "/")
+            ev = EvidenceCandidate(
+                kind="feature",
+                title=f"{title}: {relative}",
+                summary=summary,
+                file_path=relative,
+                snippet=_safe_read(repo_path / path, 1000),
+                metadata={"category": category},
+            )
+            evidence.append(ev)
+            local_ids.append(ev.local_id)
+        findings.append(
+            FeatureFinding(
+                title=title,
+                summary=summary,
+                evidence_local_ids=local_ids,
+                technologies=_techs_for_category(category, stack),
+                category=category,
+            )
+        )
+
+    return findings, evidence
+
+
+def infer_purpose(
+    repo_name: str, description: str | None, stack: list[str], features: list[FeatureFinding]
+) -> str:
+    if description:
+        return description
+    if "FastAPI" in stack or "Python" in stack and any(f.category == "Backend" for f in features):
+        return f"{repo_name} appears to be a backend service with API and data-processing responsibilities."
+    if "Next.js" in stack or "React" in stack:
+        return f"{repo_name} appears to be a TypeScript product interface or dashboard application."
+    if any(f.category == "AI" for f in features):
+        return f"{repo_name} appears to be an AI-enabled software system."
+    return f"{repo_name} is a software project analyzed from repository structure and history."
+
+
+def infer_architecture(stack: list[str], files: list[Path], features: list[FeatureFinding]) -> str:
+    parts: list[str] = []
+    if "FastAPI" in stack:
+        parts.append("FastAPI service layer")
+    if "Next.js" in stack:
+        parts.append("Next.js app-router frontend")
+    if any(f.category == "Data" for f in features):
+        parts.append("persistent data model")
+    if any(f.category == "Backend" for f in features):
+        parts.append("modular API routes")
+    if any(f.category == "DevOps" for f in features):
+        parts.append("containerized or CI-backed delivery")
+    if any(f.category == "Quality" for f in features):
+        parts.append("automated verification")
+    if not parts:
+        top_dirs = sorted({path.parts[0] for path in files if len(path.parts) > 1})[:4]
+        parts = [f"repository organized around {', '.join(top_dirs)}"] if top_dirs else ["flat project layout"]
+    return "The repository uses " + ", ".join(parts) + "."
+
+
+def infer_contribution(ownership: dict, features: list[FeatureFinding]) -> str:
+    if ownership:
+        total = sum(ownership.values())
+        top_author, count = max(ownership.items(), key=lambda item: item[1])
+        share = round((count / total) * 100)
+        return (
+            f"Git history indicates a leading author made {share}% of inspected commits, "
+            f"with work concentrated around {', '.join(f.category for f in features[:4]) or 'maintenance'}."
+        )
+    return "Contribution was inferred from repository structure because commit ownership was unavailable."
+
+
+def infer_skills(stack: list[str], features: list[FeatureFinding], evidence: list[EvidenceCandidate]) -> list[dict]:
+    evidence_by_tech: dict[str, list[str]] = defaultdict(list)
+    for ev in evidence:
+        for tech in ev.metadata.get("technologies", []):
+            evidence_by_tech[tech].append(ev.local_id)
+
+    skills: list[dict] = []
+    for tech in stack:
+        category = _category_for_tech(tech)
+        feature_hits = sum(1 for feature in features if tech in feature.technologies)
+        evidence_ids = evidence_by_tech.get(tech, []) or [ev.local_id for ev in evidence[:2]]
+        confidence = min(0.95, 0.45 + 0.12 * len(evidence_ids) + 0.08 * feature_hits)
+        level = "Advanced" if confidence >= 0.78 else "Intermediate" if confidence >= 0.55 else "Beginner"
+        skills.append(
+            {
+                "name": tech,
+                "category": category,
+                "level": level,
+                "confidence": round(confidence, 2),
+                "evidence_local_ids": evidence_ids[:5],
+            }
+        )
+    return skills
+
+
+def infer_timeline(month_activity: dict, features: list[FeatureFinding], evidence: list[EvidenceCandidate]) -> list[dict]:
+    events: list[dict] = []
+    for month, data in sorted(month_activity.items()):
+        common_files = [item for item, _ in data["files"].most_common(4)]
+        if not common_files:
+            continue
+        title = f"{month}: evolved {common_files[0]}"
+        summary = f"{data['commits']} inspected commits touched {', '.join(common_files)}."
+        events.append(
+            {
+                "title": title,
+                "summary": summary,
+                "period": month,
+                "technologies": [],
+                "evidence_local_ids": data["evidence"][:5],
+            }
+        )
+    if events:
+        return events[-12:]
+    if features:
+        return [
+            {
+                "title": f"Implemented {features[0].title.lower()}",
+                "summary": features[0].summary,
+                "period": None,
+                "technologies": features[0].technologies,
+                "evidence_local_ids": features[0].evidence_local_ids,
+            }
+        ]
+    return []
+
+
+def _tracked_files(repo_path: Path, max_files: int = 2500) -> list[Path]:
+    files: list[Path] = []
+    for path in repo_path.rglob("*"):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(repo_path)
+        if any(part in IGNORED_DIRS for part in rel.parts):
+            continue
+        if path.stat().st_size > 500_000:
+            continue
+        files.append(rel)
+        if len(files) >= max_files:
+            break
+    return files
+
+
+def _read_package_json(path: Path) -> list[str]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return ["Node.js"]
+    deps = {**data.get("dependencies", {}), **data.get("devDependencies", {})}
+    techs = ["Node.js"]
+    checks = {
+        "next": "Next.js",
+        "react": "React",
+        "tailwindcss": "Tailwind CSS",
+        "@tanstack/react-query": "TanStack Query",
+        "reactflow": "React Flow",
+        "@xyflow/react": "React Flow",
+        "framer-motion": "Framer Motion",
+        "typescript": "TypeScript",
+        "vitest": "Vitest",
+        "@playwright/test": "Playwright",
+    }
+    for dep, tech in checks.items():
+        if dep in deps:
+            techs.append(tech)
+    return techs
+
+
+def _read_python_manifest(path: Path) -> list[str]:
+    text = _safe_read(path, 6000).lower()
+    techs = ["Python"]
+    checks = {
+        "fastapi": "FastAPI",
+        "sqlalchemy": "SQLAlchemy",
+        "celery": "Celery",
+        "redis": "Redis",
+        "openai": "OpenAI",
+        "pytest": "Pytest",
+        "pydantic": "Pydantic",
+    }
+    for needle, tech in checks.items():
+        if needle in text:
+            techs.append(tech)
+    return techs
+
+
+def _read_requirements(path: Path) -> list[str]:
+    return _read_python_manifest(path)
+
+
+def _safe_read(path: Path, limit: int = 1500) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="ignore")[:limit]
+    except Exception:
+        return ""
+
+
+def _techs_for_category(category: str, stack: list[str]) -> list[str]:
+    preferred = {
+        "Backend": ["Python", "FastAPI", "SQLAlchemy", "Redis"],
+        "Frontend": ["TypeScript", "React", "Next.js", "Tailwind CSS"],
+        "DevOps": ["Docker", "Docker Compose", "GitHub Actions"],
+        "Quality": ["Testing", "Pytest", "Playwright", "Vitest"],
+        "AI": ["OpenAI", "Python", "TypeScript"],
+        "Data": ["SQL", "SQLAlchemy", "PostgreSQL"],
+    }
+    return [tech for tech in preferred.get(category, []) if tech in stack] or stack[:3]
+
+
+def _category_for_tech(tech: str) -> str:
+    if tech in {"Python", "TypeScript", "JavaScript", "Go", "Rust", "C++", "C#", "Java"}:
+        return "Language"
+    if tech in {"Docker", "Docker Compose", "GitHub Actions", "Kubernetes"}:
+        return "DevOps"
+    if tech in {"Pytest", "Playwright", "Vitest", "Testing"}:
+        return "Quality"
+    if tech in {"OpenAI", "React Flow", "TanStack Query", "Framer Motion"}:
+        return "Platform"
+    return "Framework"

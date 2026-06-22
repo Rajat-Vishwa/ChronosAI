@@ -1,0 +1,15 @@
+{
+  "name": "chronos-ai",
+  "private": true,
+  "workspaces": [
+    "apps/web"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace apps/web",
+    "build": "npm run build --workspace apps/web",
+    "lint": "npm run lint --workspace apps/web",
+    "test:e2e": "npm run test:e2e --workspace apps/web",
+    "api": "uv run --cache-dir .uv-cache uvicorn chronos.main:app --app-dir apps/api --reload --port 8000",
+    "worker": "uv run --cache-dir .uv-cache python -m chronos.analysis.jobs"
+  }
+}

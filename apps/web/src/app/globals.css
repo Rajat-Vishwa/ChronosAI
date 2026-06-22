@@ -1,0 +1,49 @@
+@import "reactflow/dist/style.css";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  background: #080a0f;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  min-height: 100%;
+  background:
+    linear-gradient(180deg, rgba(47, 140, 255, 0.08), rgba(8, 10, 15, 0) 360px),
+    #080a0f;
+  color: #edf2f7;
+}
+
+body {
+  margin: 0;
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+.react-flow__node {
+  border-radius: 8px;
+  border: 1px solid #252b38;
+  background: #151923;
+  color: #edf2f7;
+  font-size: 12px;
+}
+
+.react-flow__edge-path {
+  stroke: #2f8cff;
+}
+
+.react-flow__attribution {
+  display: none;
+}

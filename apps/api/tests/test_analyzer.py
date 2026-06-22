@@ -1,0 +1,45 @@
+from pathlib import Path
+
+from git import Repo
+
+from chronos.analysis.analyzer import analyze_repository, detect_stack
+
+
+def test_detect_stack_reads_manifests(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text(
+        '{"dependencies":{"next":"latest","react":"latest"},"devDependencies":{"typescript":"latest"}}',
+        encoding="utf-8",
+    )
+    (tmp_path / "Dockerfile").write_text("FROM node:22-alpine\n", encoding="utf-8")
+    stack, evidence = detect_stack(tmp_path, [Path("package.json"), Path("Dockerfile")])
+
+    assert "Next.js" in stack
+    assert "React" in stack
+    assert "Docker" in stack
+    assert evidence
+
+
+def test_analysis_infers_features_from_code_not_commit_messages(tmp_path: Path) -> None:
+    repo = Repo.init(tmp_path)
+    (tmp_path / "requirements.txt").write_text("fastapi\nredis\npytest\nsqlalchemy\n", encoding="utf-8")
+    (tmp_path / "Dockerfile").write_text("FROM python:3.11-slim\n", encoding="utf-8")
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "auth.py").write_text(
+        "from fastapi import APIRouter\nrouter = APIRouter()\nJWT_SECRET='dev'\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app" / "worker.py").write_text("def run_job():\n    return 'queued'\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_auth.py").write_text("def test_auth():\n    assert True\n", encoding="utf-8")
+    repo.index.add(["requirements.txt", "Dockerfile", "app/auth.py", "app/worker.py", "tests/test_auth.py"])
+    repo.index.commit("misc")
+
+    result = analyze_repository(tmp_path, "demo/backend-api", "Backend API")
+
+    titles = {feature.title for feature in result.features}
+    assert "Authentication and identity flows" in titles
+    assert "Background jobs and asynchronous processing" in titles
+    assert "Automated testing coverage" in titles
+    assert "FastAPI" in result.tech_stack
+    assert any(skill["evidence_local_ids"] for skill in result.skills)
+

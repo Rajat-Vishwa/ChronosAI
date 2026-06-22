@@ -1,0 +1,619 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import ReactFlow, { Background, Controls, Edge, EdgeTypes, Node, NodeTypes } from "reactflow";
+import { motion } from "framer-motion";
+import {
+  Activity,
+  Bot,
+  BrainCircuit,
+  CheckCircle2,
+  Clock3,
+  Code2,
+  ExternalLink,
+  FileText,
+  GitBranch,
+  GitPullRequest,
+  Layers3,
+  Loader2,
+  MessageSquareText,
+  Network,
+  Play,
+  Search,
+  ShieldCheck,
+  Sparkles
+} from "lucide-react";
+import { api, API_URL, CareerProfile, Evidence, Repository } from "@/lib/api";
+import { formatPercent, shortEvidence } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Panel, PanelBody, PanelHeader } from "@/components/ui/panel";
+
+const STABLE_NODE_TYPES: NodeTypes = {};
+const STABLE_EDGE_TYPES: EdgeTypes = {};
+
+export function ChronosDashboard() {
+  const queryClient = useQueryClient();
+  const [selectedRepoIds, setSelectedRepoIds] = useState<number[]>([]);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [activeEvidence, setActiveEvidence] = useState<Evidence | null>(null);
+  const [chatText, setChatText] = useState("What did I actually build?");
+  const [chatAnswer, setChatAnswer] = useState<string>("");
+
+  const reposQuery = useQuery({ queryKey: ["repos"], queryFn: api.repos });
+  const profileQuery = useQuery({ queryKey: ["profile"], queryFn: api.profile });
+  const jobQuery = useQuery({
+    queryKey: ["job", jobId],
+    queryFn: () => api.job(jobId as string),
+    enabled: Boolean(jobId),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return status === "completed" || status === "failed" ? false : 1200;
+    }
+  });
+
+  const startJob = useMutation({
+    mutationFn: api.startJob,
+    onSuccess: (job) => setJobId(job.id)
+  });
+  const chat = useMutation({
+    mutationFn: api.chat,
+    onSuccess: (result) => setChatAnswer(result.answer)
+  });
+
+  const repos = reposQuery.data ?? [];
+  const profile = profileQuery.data;
+  const selected = selectedRepoIds.length ? selectedRepoIds : repos.filter((repo) => repo.selected).map((repo) => repo.id);
+  const job = jobQuery.data;
+
+  if (job?.status === "completed") {
+    queryClient.invalidateQueries({ queryKey: ["profile"] });
+  }
+
+  return (
+    <main className="min-h-screen">
+      <TopBar />
+      <div className="mx-auto grid w-full max-w-[1480px] gap-4 px-4 py-4 lg:grid-cols-[280px_1fr_360px]">
+        <aside className="space-y-4">
+          <IdentityPanel profile={profile} />
+          <RepoSelector
+            repos={repos}
+            selected={selected}
+            loading={reposQuery.isLoading}
+            onToggle={(id) =>
+              setSelectedRepoIds((current) =>
+                current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
+              )
+            }
+            onStart={() => startJob.mutate(selected)}
+            starting={startJob.isPending}
+          />
+          <JobProgress job={job} />
+        </aside>
+
+        <section className="space-y-4">
+          <Scorecard profile={profile} />
+          <Timeline profile={profile} onEvidence={setActiveEvidence} />
+          <ProjectExplorer profile={profile} onEvidence={setActiveEvidence} />
+        </section>
+
+        <aside className="space-y-4">
+          <SkillGraph profile={profile} />
+          <Outputs profile={profile} onEvidence={setActiveEvidence} />
+          <ChatPanel
+            text={chatText}
+            setText={setChatText}
+            answer={chatAnswer}
+            loading={chat.isPending}
+            onAsk={() => chat.mutate(chatText)}
+          />
+        </aside>
+      </div>
+      <EvidenceDrawer evidence={activeEvidence} onClose={() => setActiveEvidence(null)} />
+    </main>
+  );
+}
+
+function TopBar() {
+  return (
+    <header className="sticky top-0 z-20 border-b border-chronos-line bg-chronos-bg/85 backdrop-blur">
+      <div className="mx-auto flex h-14 max-w-[1480px] items-center justify-between px-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-8 w-8 items-center justify-center rounded-chronos border border-chronos-line bg-chronos-panel2">
+            <BrainCircuit className="h-4 w-4 text-chronos-blue" />
+          </div>
+          <div>
+            <div className="text-sm font-semibold">Chronos AI</div>
+            <div className="text-xs text-chronos-muted">Evidence Career Memory</div>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <a href={`${API_URL}/auth/github/login`} className="hidden sm:block">
+            <Button variant="secondary">
+              <GitBranch className="h-4 w-4" />
+              Public GitHub
+            </Button>
+          </a>
+          <a href={`${API_URL}/auth/github/login?include_private=true`}>
+            <Button variant="primary">
+              <ShieldCheck className="h-4 w-4" />
+              Connect Private
+            </Button>
+          </a>
+        </div>
+      </div>
+    </header>
+  );
+}
+
+function IdentityPanel({ profile }: { profile?: CareerProfile }) {
+  return (
+    <Panel>
+      <PanelBody>
+        <div className="flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-chronos bg-chronos-panel2 text-sm font-semibold text-chronos-blue">
+            {(profile?.user.name ?? "DE").slice(0, 2).toUpperCase()}
+          </div>
+          <div className="min-w-0">
+            <div className="truncate text-sm font-semibold">{profile?.user.name ?? "Demo Engineer"}</div>
+            <div className="truncate text-xs text-chronos-muted">{profile?.user.email ?? "Local analysis mode"}</div>
+          </div>
+        </div>
+        <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
+          <Badge icon={<Code2 className="h-3.5 w-3.5" />} label={`${profile?.scorecard.projects ?? 0} projects`} />
+          <Badge icon={<Sparkles className="h-3.5 w-3.5" />} label={`${profile?.scorecard.skills ?? 0} skills`} />
+          <Badge icon={<Search className="h-3.5 w-3.5" />} label={`${profile?.scorecard.evidence ?? 0} evidence`} />
+          <Badge icon={<Clock3 className="h-3.5 w-3.5" />} label={`${profile?.scorecard.years ?? 0} years`} />
+        </div>
+      </PanelBody>
+    </Panel>
+  );
+}
+
+function RepoSelector({
+  repos,
+  selected,
+  loading,
+  onToggle,
+  onStart,
+  starting
+}: {
+  repos: Repository[];
+  selected: number[];
+  loading: boolean;
+  onToggle: (id: number) => void;
+  onStart: () => void;
+  starting: boolean;
+}) {
+  return (
+    <Panel>
+      <PanelHeader className="flex items-center justify-between">
+        <div className="text-sm font-semibold">Repositories</div>
+        <GitBranch className="h-4 w-4 text-chronos-muted" />
+      </PanelHeader>
+      <PanelBody className="space-y-3">
+        {loading ? <SkeletonRows /> : null}
+        <div className="max-h-[330px] space-y-2 overflow-auto pr-1">
+          {repos.map((repo) => {
+            const checked = selected.includes(repo.id);
+            return (
+              <button
+                key={repo.id}
+                onClick={() => onToggle(repo.id)}
+                className="w-full rounded-chronos border border-chronos-line bg-chronos-panel2 p-3 text-left transition hover:border-chronos-blue/70"
+              >
+                <div className="flex items-start gap-3">
+                  <span
+                    className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                      checked ? "border-chronos-blue bg-chronos-blue" : "border-chronos-line"
+                    }`}
+                  >
+                    {checked ? <CheckCircle2 className="h-3 w-3 text-white" /> : null}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium">{repo.full_name}</span>
+                    <span className="mt-1 line-clamp-2 block text-xs text-chronos-muted">
+                      {repo.description ?? repo.language ?? "Repository ready for analysis"}
+                    </span>
+                    <span className="mt-2 flex gap-2 text-[11px] text-chronos-muted">
+                      <span>{repo.language ?? "Mixed"}</span>
+                      {repo.private ? <span>Private</span> : <span>Public</span>}
+                    </span>
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+        <Button className="w-full" variant="primary" onClick={onStart} disabled={!selected.length || starting}>
+          {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+          Analyze Selected
+        </Button>
+      </PanelBody>
+    </Panel>
+  );
+}
+
+function JobProgress({ job }: { job?: { status: string; progress: number; message: string; trace: Array<{ message: string }> } }) {
+  return (
+    <Panel>
+      <PanelHeader className="flex items-center justify-between">
+        <div className="text-sm font-semibold">Analysis Job</div>
+        <Activity className="h-4 w-4 text-chronos-teal" />
+      </PanelHeader>
+      <PanelBody>
+        <div className="text-sm">{job?.message ?? "No active job"}</div>
+        <div className="mt-3 h-2 overflow-hidden rounded-full bg-chronos-panel2">
+          <div className="h-full bg-chronos-blue transition-all" style={{ width: `${Math.round((job?.progress ?? 0) * 100)}%` }} />
+        </div>
+        <div className="mt-3 text-xs text-chronos-muted">{job?.status ?? "Idle"} · {formatPercent(job?.progress ?? 0)}</div>
+        <div className="mt-3 space-y-2">
+          {(job?.trace ?? []).slice(-3).map((item, index) => (
+            <div key={`${item.message}-${index}`} className="rounded-chronos bg-chronos-panel2 px-3 py-2 text-xs text-chronos-muted">
+              {item.message}
+            </div>
+          ))}
+        </div>
+      </PanelBody>
+    </Panel>
+  );
+}
+
+function Scorecard({ profile }: { profile?: CareerProfile }) {
+  const cards = [
+    { label: "Years", value: profile?.scorecard.years ?? 0, icon: Clock3, color: "text-chronos-blue" },
+    { label: "Projects", value: profile?.scorecard.projects ?? 0, icon: Layers3, color: "text-chronos-teal" },
+    { label: "Evidence", value: profile?.scorecard.evidence ?? 0, icon: Search, color: "text-chronos-amber" },
+    { label: "Advanced Skills", value: profile?.scorecard.advanced_skills ?? 0, icon: Sparkles, color: "text-chronos-rose" }
+  ];
+  return (
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      {cards.map((card, index) => (
+        <motion.div key={card.label} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: index * 0.04 }}>
+          <Panel>
+            <PanelBody>
+              <div className="flex items-center justify-between">
+                <div className="text-xs text-chronos-muted">{card.label}</div>
+                <card.icon className={`h-4 w-4 ${card.color}`} />
+              </div>
+              <div className="mt-3 text-2xl font-semibold">{card.value}</div>
+            </PanelBody>
+          </Panel>
+        </motion.div>
+      ))}
+    </div>
+  );
+}
+
+function Timeline({ profile, onEvidence }: { profile?: CareerProfile; onEvidence: (evidence: Evidence) => void }) {
+  const evidenceById = useEvidenceMap(profile);
+  return (
+    <Panel>
+      <PanelHeader className="flex items-center justify-between">
+        <div>
+          <div className="text-sm font-semibold">Career Timeline</div>
+          <div className="text-xs text-chronos-muted">Chronological events reconstructed from code history</div>
+        </div>
+        <GitPullRequest className="h-4 w-4 text-chronos-blue" />
+      </PanelHeader>
+      <PanelBody>
+        <div className="space-y-3">
+          {(profile?.timeline ?? []).slice(0, 8).map((event) => (
+            <div key={event.id} className="grid gap-3 rounded-chronos border border-chronos-line bg-chronos-panel2 p-3 sm:grid-cols-[120px_1fr]">
+              <div className="text-xs text-chronos-muted">{event.period_start?.slice(0, 7) ?? "Inferred"}</div>
+              <div>
+                <div className="text-sm font-semibold">{event.title}</div>
+                <p className="mt-1 text-sm text-chronos-muted">{event.summary}</p>
+                <EvidenceChips ids={event.evidence_ids} evidenceById={evidenceById} onEvidence={onEvidence} />
+              </div>
+            </div>
+          ))}
+          {profile && !profile.timeline.length ? <Empty label="Run analysis to populate a month-by-month timeline." /> : null}
+        </div>
+      </PanelBody>
+    </Panel>
+  );
+}
+
+function ProjectExplorer({ profile, onEvidence }: { profile?: CareerProfile; onEvidence: (evidence: Evidence) => void }) {
+  const evidenceById = useEvidenceMap(profile);
+  return (
+    <Panel>
+      <PanelHeader className="flex items-center justify-between">
+        <div>
+          <div className="text-sm font-semibold">Repository Explorer</div>
+          <div className="text-xs text-chronos-muted">Project summaries, architecture, and owned features</div>
+        </div>
+        <Code2 className="h-4 w-4 text-chronos-teal" />
+      </PanelHeader>
+      <PanelBody className="space-y-3">
+        {(profile?.projects ?? []).map((project) => (
+          <article key={project.id} className="rounded-chronos border border-chronos-line bg-chronos-panel2 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold">{project.title}</h2>
+                <p className="mt-1 max-w-3xl text-sm text-chronos-muted">{project.description}</p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {project.tech_stack.slice(0, 5).map((tech) => (
+                  <span key={tech} className="rounded-chronos bg-[#0e2a34] px-2 py-1 text-xs text-[#8ee9dd]">
+                    {tech}
+                  </span>
+                ))}
+              </div>
+            </div>
+            <div className="mt-4 grid gap-3 lg:grid-cols-2">
+              <div className="rounded-chronos bg-chronos-panel px-3 py-3">
+                <div className="text-xs font-semibold text-chronos-text">Architecture</div>
+                <p className="mt-1 text-sm text-chronos-muted">{project.architecture}</p>
+              </div>
+              <div className="rounded-chronos bg-chronos-panel px-3 py-3">
+                <div className="text-xs font-semibold text-chronos-text">Contribution</div>
+                <p className="mt-1 text-sm text-chronos-muted">{project.contribution}</p>
+              </div>
+            </div>
+            <div className="mt-4 space-y-2">
+              {project.achievements.slice(0, 4).map((achievement) => (
+                <div key={achievement.title} className="rounded-chronos border border-chronos-line bg-chronos-panel px-3 py-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="text-sm font-medium">{achievement.title}</div>
+                    <span className="rounded-chronos bg-[#2b210d] px-2 py-1 text-xs text-chronos-amber">{achievement.category}</span>
+                  </div>
+                  <p className="mt-1 text-sm text-chronos-muted">{achievement.summary}</p>
+                  <EvidenceChips ids={achievement.evidence_ids} evidenceById={evidenceById} onEvidence={onEvidence} />
+                </div>
+              ))}
+            </div>
+          </article>
+        ))}
+        {profile && !profile.projects.length ? <Empty label="Analyze repositories to create project memory." /> : null}
+      </PanelBody>
+    </Panel>
+  );
+}
+
+function SkillGraph({ profile }: { profile?: CareerProfile }) {
+  const { nodes, edges } = useMemo(() => buildSkillGraph(profile), [profile]);
+  return (
+    <Panel>
+      <PanelHeader className="flex items-center justify-between">
+        <div className="text-sm font-semibold">Skill Graph</div>
+        <Network className="h-4 w-4 text-chronos-rose" />
+      </PanelHeader>
+      <PanelBody>
+        <div className="h-[260px] overflow-hidden rounded-chronos border border-chronos-line bg-[#0a0d13]">
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            nodeTypes={STABLE_NODE_TYPES}
+            edgeTypes={STABLE_EDGE_TYPES}
+            fitView
+            nodesDraggable={false}
+            nodesConnectable={false}
+            zoomOnScroll={false}
+          >
+            <Background color="#252b38" gap={18} />
+            <Controls showInteractive={false} />
+          </ReactFlow>
+        </div>
+      </PanelBody>
+    </Panel>
+  );
+}
+
+function Outputs({ profile, onEvidence }: { profile?: CareerProfile; onEvidence: (evidence: Evidence) => void }) {
+  const evidenceById = useEvidenceMap(profile);
+  return (
+    <Panel>
+      <PanelHeader className="flex items-center justify-between">
+        <div className="text-sm font-semibold">Generated Outputs</div>
+        <FileText className="h-4 w-4 text-chronos-amber" />
+      </PanelHeader>
+      <PanelBody className="space-y-3">
+        {(profile?.outputs ?? []).slice(0, 4).map((output) => (
+          <div key={output.id} className="rounded-chronos bg-chronos-panel2 p-3">
+            <div className="text-sm font-medium">{output.title}</div>
+            <pre className="mt-2 max-h-28 overflow-auto whitespace-pre-wrap text-xs leading-5 text-chronos-muted">
+              {renderOutput(output.content)}
+            </pre>
+            <EvidenceChips ids={output.evidence_ids.slice(0, 4)} evidenceById={evidenceById} onEvidence={onEvidence} />
+          </div>
+        ))}
+        {profile && !profile.outputs.length ? <Empty label="Outputs appear after an analysis job completes." /> : null}
+      </PanelBody>
+    </Panel>
+  );
+}
+
+function ChatPanel({
+  text,
+  setText,
+  answer,
+  loading,
+  onAsk
+}: {
+  text: string;
+  setText: (value: string) => void;
+  answer: string;
+  loading: boolean;
+  onAsk: () => void;
+}) {
+  return (
+    <Panel>
+      <PanelHeader className="flex items-center justify-between">
+        <div className="text-sm font-semibold">AI Chat</div>
+        <Bot className="h-4 w-4 text-chronos-blue" />
+      </PanelHeader>
+      <PanelBody className="space-y-3">
+        <textarea
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          className="min-h-20 w-full resize-none rounded-chronos border border-chronos-line bg-chronos-panel2 p-3 text-sm outline-none focus:border-chronos-blue"
+        />
+        <Button variant="primary" className="w-full" onClick={onAsk} disabled={loading || !text.trim()}>
+          {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageSquareText className="h-4 w-4" />}
+          Ask Chronos
+        </Button>
+        {answer ? <div className="rounded-chronos bg-chronos-panel2 p-3 text-sm leading-6 text-chronos-muted">{answer}</div> : null}
+      </PanelBody>
+    </Panel>
+  );
+}
+
+function EvidenceDrawer({ evidence, onClose }: { evidence: Evidence | null; onClose: () => void }) {
+  if (!evidence) return null;
+  return (
+    <div className="fixed inset-0 z-30 bg-black/50" onClick={onClose}>
+      <motion.aside
+        initial={{ x: 420 }}
+        animate={{ x: 0 }}
+        exit={{ x: 420 }}
+        onClick={(event) => event.stopPropagation()}
+        className="ml-auto h-full w-full max-w-[420px] border-l border-chronos-line bg-chronos-panel p-4 shadow-glow"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="text-xs uppercase tracking-wide text-chronos-muted">{evidence.kind}</div>
+            <h2 className="mt-1 text-lg font-semibold">{evidence.title}</h2>
+          </div>
+          <Button variant="ghost" onClick={onClose}>Close</Button>
+        </div>
+        <p className="mt-4 text-sm leading-6 text-chronos-muted">{evidence.summary}</p>
+        <div className="mt-4 space-y-2 text-sm">
+          {evidence.file_path ? <InfoRow label="File" value={evidence.file_path} /> : null}
+          {evidence.commit_sha ? <InfoRow label="Commit" value={evidence.commit_sha.slice(0, 12)} /> : null}
+          <InfoRow label="Evidence" value={evidence.id} />
+        </div>
+        {evidence.url ? (
+          <a href={evidence.url} target="_blank" rel="noreferrer" className="mt-4 inline-flex items-center gap-2 text-sm text-chronos-blue">
+            Open source evidence <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        ) : null}
+        {evidence.snippet ? (
+          <pre className="mt-4 max-h-[420px] overflow-auto rounded-chronos border border-chronos-line bg-chronos-bg p-3 text-xs leading-5 text-chronos-muted">
+            {evidence.snippet}
+          </pre>
+        ) : null}
+      </motion.aside>
+    </div>
+  );
+}
+
+function EvidenceChips({
+  ids,
+  evidenceById,
+  onEvidence
+}: {
+  ids: string[];
+  evidenceById: Map<string, Evidence>;
+  onEvidence: (evidence: Evidence) => void;
+}) {
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5">
+      {ids.slice(0, 5).map((id) => {
+        const evidence = evidenceById.get(id);
+        return (
+          <button
+            key={id}
+            onClick={() => evidence && onEvidence(evidence)}
+            className="rounded-chronos border border-chronos-line bg-[#0d1623] px-2 py-1 text-[11px] text-chronos-blue transition hover:border-chronos-blue"
+          >
+            {shortEvidence(id)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function Badge({ icon, label }: { icon: React.ReactNode; label: string }) {
+  return (
+    <div className="flex items-center gap-1.5 rounded-chronos bg-chronos-panel2 px-2 py-1.5 text-chronos-muted">
+      {icon}
+      <span>{label}</span>
+    </div>
+  );
+}
+
+function Empty({ label }: { label: string }) {
+  return <div className="rounded-chronos border border-dashed border-chronos-line p-4 text-sm text-chronos-muted">{label}</div>;
+}
+
+function SkeletonRows() {
+  return (
+    <div className="space-y-2">
+      {[0, 1, 2].map((item) => (
+        <div key={item} className="h-16 animate-pulse rounded-chronos bg-chronos-panel2" />
+      ))}
+    </div>
+  );
+}
+
+function InfoRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="grid grid-cols-[80px_1fr] gap-3 rounded-chronos bg-chronos-panel2 px-3 py-2">
+      <div className="text-chronos-muted">{label}</div>
+      <div className="break-all text-chronos-text">{value}</div>
+    </div>
+  );
+}
+
+function useEvidenceMap(profile?: CareerProfile) {
+  return useMemo(() => new Map((profile?.evidence ?? []).map((item) => [item.id, item])), [profile]);
+}
+
+function buildSkillGraph(profile?: CareerProfile): { nodes: Node[]; edges: Edge[] } {
+  const skills = (profile?.skills ?? []).slice(0, 10);
+  const projects = (profile?.projects ?? []).slice(0, 4);
+  const nodes: Node[] = [
+    {
+      id: "career",
+      data: { label: "Career Memory" },
+      position: { x: 120, y: 90 },
+      style: { borderColor: "#2f8cff", background: "#0d1623" }
+    }
+  ];
+  const edges: Edge[] = [];
+  projects.forEach((project, index) => {
+    nodes.push({
+      id: project.id,
+      data: { label: project.title.split("/").pop() },
+      position: { x: 20 + index * 95, y: 10 },
+      style: { borderColor: "#16c7b7" }
+    });
+    edges.push({ id: `career-${project.id}`, source: "career", target: project.id });
+  });
+  skills.forEach((skill, index) => {
+    nodes.push({
+      id: skill.id,
+      data: { label: skill.name },
+      position: { x: 10 + (index % 5) * 80, y: 170 + Math.floor(index / 5) * 52 },
+      style: { borderColor: skill.level === "Advanced" ? "#f5b84b" : "#252b38" }
+    });
+    edges.push({ id: `career-${skill.id}`, source: "career", target: skill.id });
+  });
+  if (!skills.length && !projects.length) {
+    nodes.push({
+      id: "empty",
+      data: { label: "Run analysis" },
+      position: { x: 125, y: 175 },
+      style: { borderColor: "#252b38" }
+    });
+    edges.push({ id: "career-empty", source: "career", target: "empty" });
+  }
+  return { nodes, edges };
+}
+
+function renderOutput(content: unknown) {
+  if (Array.isArray(content)) {
+    return content
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (typeof item === "object" && item && "text" in item) return String((item as { text: string }).text);
+        return JSON.stringify(item, null, 2);
+      })
+      .join("\n\n");
+  }
+  if (typeof content === "object") return JSON.stringify(content, null, 2);
+  return String(content ?? "");
+}
