@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import ast
 import json
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -25,6 +27,8 @@ MAX_DIFF_EVIDENCE = 24
 MAX_DIFF_FILES = 4
 MAX_DIFF_CHARS = 3000
 MAX_FILE_EVOLUTION_EVIDENCE = 12
+MAX_STRUCTURE_FILES = 120
+MAX_STRUCTURE_SYMBOLS = 30
 
 
 @dataclass
@@ -73,17 +77,22 @@ def analyze_repository(repo_path: Path, repo_name: str, description: str | None 
     stack, stack_evidence = detect_stack(repo_path, files)
     evidence.extend(stack_evidence)
 
+    structure_evidence = extract_code_structure(repo_path, files)
+    evidence.extend(structure_evidence)
+
     commit_evidence, ownership, month_activity = extract_git_history(repo_path)
     evidence.extend(commit_evidence)
 
     feature_findings, feature_evidence = infer_features(repo_path, files, stack)
+    feature_findings.extend(structure_feature_findings(structure_evidence, stack))
     evidence.extend(feature_evidence)
     for feature in feature_findings:
         if not feature.evidence_local_ids:
             matches = [
                 item.local_id
                 for item in evidence
-                if item.kind in {"file", "manifest", "devops", "test", "feature", "diff", "file_evolution"}
+                if item.kind
+                in {"file", "manifest", "devops", "test", "feature", "diff", "file_evolution", "code_structure"}
             ][:3]
             feature.evidence_local_ids = matches
 
@@ -232,6 +241,201 @@ def detect_stack(repo_path: Path, files: list[Path]) -> tuple[list[str], list[Ev
 
     ordered = sorted(stack, key=lambda value: (value not in {"Python", "TypeScript", "React"}, value))
     return ordered, evidence
+
+
+def extract_code_structure(repo_path: Path, files: list[Path], max_files: int = MAX_STRUCTURE_FILES) -> list[EvidenceCandidate]:
+    evidence: list[EvidenceCandidate] = []
+    candidates = [
+        path
+        for path in files
+        if path.suffix.lower() in {".py", ".ts", ".tsx", ".js", ".jsx"}
+        and not any(part in {"node_modules", ".next", ".venv", "__pycache__"} for part in path.parts)
+    ][:max_files]
+    for path in candidates:
+        full_path = repo_path / path
+        if not full_path.exists() or full_path.stat().st_size > 160_000:
+            continue
+        text = _safe_read(full_path, 80_000)
+        structure = _python_structure(text) if path.suffix.lower() == ".py" else _typescript_structure(path, text)
+        if not _has_structure(structure):
+            continue
+        relative = str(path).replace("\\", "/")
+        summary = _structure_summary(relative, structure)
+        evidence.append(
+            EvidenceCandidate(
+                kind="code_structure",
+                title=f"Code structure in {relative}",
+                summary=summary,
+                file_path=relative,
+                snippet=_structure_snippet(structure),
+                metadata={**structure, "evidence_source": "code_structure"},
+            )
+        )
+    return evidence
+
+
+def structure_feature_findings(evidence: list[EvidenceCandidate], stack: list[str]) -> list[FeatureFinding]:
+    route_ids = [
+        item.local_id
+        for item in evidence
+        if item.metadata.get("routes")
+    ][:6]
+    test_ids = [
+        item.local_id
+        for item in evidence
+        if item.metadata.get("tests")
+    ][:6]
+    findings: list[FeatureFinding] = []
+    if route_ids:
+        findings.append(
+            FeatureFinding(
+                title="Structured API route surface",
+                summary="Code structure evidence identified concrete API route handlers or HTTP methods.",
+                evidence_local_ids=route_ids,
+                technologies=_techs_for_category("Backend", stack),
+                category="Backend",
+            )
+        )
+    if test_ids:
+        findings.append(
+            FeatureFinding(
+                title="Structured automated test surface",
+                summary="Code structure evidence identified concrete test functions, specs, or test suites.",
+                evidence_local_ids=test_ids,
+                technologies=_techs_for_category("Quality", stack),
+                category="Quality",
+            )
+        )
+    return findings
+
+
+def _python_structure(text: str) -> dict:
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return {"language": "Python", "functions": [], "classes": [], "routes": [], "tests": []}
+
+    functions: list[str] = []
+    classes: list[str] = []
+    routes: list[dict] = []
+    tests: list[str] = []
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            functions.append(node.name)
+            if node.name.startswith("test_"):
+                tests.append(node.name)
+            routes.extend(_python_routes(node))
+        elif isinstance(node, ast.ClassDef):
+            classes.append(node.name)
+            if node.name.startswith("Test"):
+                tests.append(node.name)
+
+    return {
+        "language": "Python",
+        "functions": _dedupe(functions)[:MAX_STRUCTURE_SYMBOLS],
+        "classes": _dedupe(classes)[:MAX_STRUCTURE_SYMBOLS],
+        "routes": routes[:MAX_STRUCTURE_SYMBOLS],
+        "tests": _dedupe(tests)[:MAX_STRUCTURE_SYMBOLS],
+    }
+
+
+def _python_routes(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[dict]:
+    routes = []
+    for decorator in node.decorator_list:
+        call = decorator if isinstance(decorator, ast.Call) else None
+        func = call.func if call else decorator
+        if not isinstance(func, ast.Attribute):
+            continue
+        method = func.attr.lower()
+        if method not in {"get", "post", "put", "patch", "delete", "head", "options", "websocket"}:
+            continue
+        path = None
+        if call and call.args and isinstance(call.args[0], ast.Constant):
+            path = call.args[0].value
+        routes.append({"method": method.upper(), "path": str(path or ""), "handler": node.name})
+    return routes
+
+
+def _typescript_structure(path: Path, text: str) -> dict:
+    functions = _regex_names(
+        text,
+        [
+            r"(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)",
+            r"(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(",
+        ],
+    )
+    classes = _regex_names(text, [r"(?:export\s+)?class\s+([A-Za-z_$][\w$]*)"])
+    tests = _regex_names(text, [r"\b(?:it|test|describe)\(\s*['\"]([^'\"]+)['\"]"])
+    routes = _typescript_routes(path, text, functions)
+    return {
+        "language": "TypeScript" if path.suffix.lower() in {".ts", ".tsx"} else "JavaScript",
+        "functions": functions[:MAX_STRUCTURE_SYMBOLS],
+        "classes": classes[:MAX_STRUCTURE_SYMBOLS],
+        "routes": routes[:MAX_STRUCTURE_SYMBOLS],
+        "tests": tests[:MAX_STRUCTURE_SYMBOLS],
+    }
+
+
+def _typescript_routes(path: Path, text: str, functions: list[str]) -> list[dict]:
+    routes = []
+    normalized = str(path).replace("\\", "/")
+    if normalized.endswith("route.ts") or normalized.endswith("route.js"):
+        for method in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
+            if re.search(rf"\bexport\s+(?:async\s+)?function\s+{method}\b", text):
+                routes.append({"method": method, "path": _route_path_from_next_file(normalized), "handler": method})
+    for method, route_path, handler in re.findall(
+        r"\b(?:router|app)\.(get|post|put|patch|delete)\(\s*['\"]([^'\"]+)['\"]\s*,\s*([A-Za-z_$][\w$]*)?",
+        text,
+    ):
+        routes.append({"method": method.upper(), "path": route_path, "handler": handler or ""})
+    for name in functions:
+        if name.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE"} and not any(route["handler"] == name for route in routes):
+            routes.append({"method": name.upper(), "path": _route_path_from_next_file(normalized), "handler": name})
+    return routes
+
+
+def _route_path_from_next_file(path: str) -> str:
+    normalized = f"/{path.strip('/')}"
+    if "/app/" not in normalized:
+        return ""
+    route = normalized.split("/app/", 1)[-1]
+    route = route.rsplit("/route.", 1)[0]
+    if route == "api":
+        route = ""
+    elif route.startswith("api/"):
+        route = route[4:]
+    return "/" + route.strip("/")
+
+
+def _regex_names(text: str, patterns: list[str]) -> list[str]:
+    names: list[str] = []
+    for pattern in patterns:
+        names.extend(match.group(1) for match in re.finditer(pattern, text))
+    return _dedupe(names)
+
+
+def _has_structure(structure: dict) -> bool:
+    return any(structure.get(key) for key in ("functions", "classes", "routes", "tests"))
+
+
+def _structure_summary(path: str, structure: dict) -> str:
+    parts = []
+    for key, label in (("routes", "routes"), ("functions", "functions"), ("classes", "classes"), ("tests", "tests")):
+        count = len(structure.get(key, []))
+        if count:
+            parts.append(f"{count} {label}")
+    return f"{path} exposes " + ", ".join(parts) + "."
+
+
+def _structure_snippet(structure: dict) -> str:
+    lines = []
+    for key in ("routes", "functions", "classes", "tests"):
+        values = structure.get(key, [])
+        if not values:
+            continue
+        lines.append(f"{key}: {json.dumps(values[:12], ensure_ascii=True)}")
+    return "\n".join(lines)
 
 
 def extract_git_history(repo_path: Path, max_commits: int = 500) -> tuple[list[EvidenceCandidate], dict, dict]:
