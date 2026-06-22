@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from git import Repo
+from git import NULL_TREE, Repo
 
 IGNORED_DIRS = {
     ".git",
@@ -20,6 +20,11 @@ IGNORED_DIRS = {
     "coverage",
     "target",
 }
+
+MAX_DIFF_EVIDENCE = 24
+MAX_DIFF_FILES = 4
+MAX_DIFF_CHARS = 3000
+MAX_FILE_EVOLUTION_EVIDENCE = 12
 
 
 @dataclass
@@ -78,7 +83,7 @@ def analyze_repository(repo_path: Path, repo_name: str, description: str | None 
             matches = [
                 item.local_id
                 for item in evidence
-                if item.kind in {"file", "manifest", "devops", "test", "feature"}
+                if item.kind in {"file", "manifest", "devops", "test", "feature", "diff", "file_evolution"}
             ][:3]
             feature.evidence_local_ids = matches
 
@@ -233,12 +238,14 @@ def extract_git_history(repo_path: Path, max_commits: int = 500) -> tuple[list[E
     evidence: list[EvidenceCandidate] = []
     ownership: Counter[str] = Counter()
     month_activity: dict[str, dict] = defaultdict(lambda: {"commits": 0, "files": Counter(), "evidence": []})
+    file_activity: dict[str, dict] = defaultdict(lambda: {"commits": 0, "months": set(), "evidence": []})
     try:
         repo = Repo(repo_path)
     except Exception:
         return evidence, {}, {}
 
-    for commit in repo.iter_commits(max_count=max_commits):
+    diff_count = 0
+    for commit_index, commit in enumerate(repo.iter_commits(max_count=max_commits)):
         author = commit.author.email or commit.author.name or "unknown"
         ownership[author] += 1
         stats = commit.stats.files
@@ -258,8 +265,111 @@ def extract_git_history(repo_path: Path, max_commits: int = 500) -> tuple[list[E
         )
         month_activity[month]["evidence"].append(ev.local_id)
         evidence.append(ev)
+        for file_path in changed_files:
+            file_activity[file_path]["commits"] += 1
+            file_activity[file_path]["months"].add(month)
+            file_activity[file_path]["evidence"].append(ev.local_id)
+
+        if diff_count < MAX_DIFF_EVIDENCE and _should_capture_diff(commit_index, stats):
+            diff = _commit_diff_evidence(repo, commit, changed_files, occurred_at, author)
+            if diff:
+                diff_count += 1
+                evidence.append(diff)
+                month_activity[month]["evidence"].append(diff.local_id)
+                for file_path in diff.metadata.get("files", []):
+                    file_activity[file_path]["evidence"].append(diff.local_id)
+
+    evidence.extend(_file_evolution_evidence(file_activity))
 
     return evidence, dict(ownership), month_activity
+
+
+def _should_capture_diff(commit_index: int, stats: dict) -> bool:
+    if commit_index >= MAX_DIFF_EVIDENCE * 3:
+        return False
+    if not stats:
+        return False
+    total_changes = sum((item.get("insertions", 0) or 0) + (item.get("deletions", 0) or 0) for item in stats.values())
+    return total_changes > 0 and len(stats) <= 40
+
+
+def _commit_diff_evidence(
+    repo: Repo,
+    commit,
+    changed_files: list[str],
+    occurred_at: datetime,
+    author: str,
+) -> EvidenceCandidate | None:
+    patch = _safe_commit_patch(repo, commit, changed_files[:MAX_DIFF_FILES])
+    if not patch.strip():
+        return None
+    return EvidenceCandidate(
+        kind="diff",
+        title=f"Diff for {commit.summary[:160] or commit.hexsha[:12]}",
+        summary=f"Patch evidence for {len(changed_files)} changed files: {', '.join(changed_files[:MAX_DIFF_FILES])}.",
+        source_id=f"diff:{commit.hexsha}",
+        commit_sha=commit.hexsha,
+        snippet=patch[:MAX_DIFF_CHARS],
+        occurred_at=occurred_at,
+        metadata={
+            "files": changed_files[:MAX_DIFF_FILES],
+            "author": author,
+            "commit_summary": commit.summary,
+            "evidence_source": "git_diff",
+        },
+    )
+
+
+def _safe_commit_patch(repo: Repo, commit, files: list[str]) -> str:
+    if not files:
+        return ""
+    try:
+        parent = commit.parents[0].hexsha if commit.parents else NULL_TREE
+        return repo.git.diff(
+            "--unified=2",
+            "--no-ext-diff",
+            "--find-renames",
+            parent,
+            commit.hexsha,
+            "--",
+            *files,
+        )[:MAX_DIFF_CHARS]
+    except Exception:
+        return ""
+
+
+def _file_evolution_evidence(file_activity: dict[str, dict]) -> list[EvidenceCandidate]:
+    evidence: list[EvidenceCandidate] = []
+    ranked = sorted(
+        file_activity.items(),
+        key=lambda item: (item[1]["commits"], len(item[1]["months"])),
+        reverse=True,
+    )
+    for file_path, data in ranked[:MAX_FILE_EVOLUTION_EVIDENCE]:
+        if data["commits"] < 2:
+            continue
+        months = sorted(data["months"])
+        first_month = months[0] if months else None
+        last_month = months[-1] if months else None
+        evidence.append(
+            EvidenceCandidate(
+                kind="file_evolution",
+                title=f"Evolution of {file_path}",
+                summary=(
+                    f"{file_path} changed in {data['commits']} inspected commits"
+                    + (f" from {first_month} to {last_month}." if first_month and last_month else ".")
+                ),
+                file_path=file_path,
+                metadata={
+                    "commit_count": data["commits"],
+                    "first_month": first_month,
+                    "last_month": last_month,
+                    "evidence_local_ids": _dedupe(data["evidence"])[:8],
+                    "evidence_source": "git_file_evolution",
+                },
+            )
+        )
+    return evidence
 
 
 def infer_features(repo_path: Path, files: list[Path], stack: list[str]) -> tuple[list[FeatureFinding], list[EvidenceCandidate]]:
@@ -518,6 +628,16 @@ def _read_python_manifest(path: Path) -> list[str]:
 
 def _read_requirements(path: Path) -> list[str]:
     return _read_python_manifest(path)
+
+
+def _dedupe(values) -> list[str]:
+    seen = set()
+    result = []
+    for value in values:
+        if value and value not in seen:
+            seen.add(value)
+            result.append(value)
+    return result
 
 
 def _safe_read(path: Path, limit: int = 1500) -> str:

@@ -67,7 +67,7 @@ Set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. Public repositories use `publ
 
 ## AI Agent Analysis
 
-Chronos runs prompt-driven repository agents during analysis. The deterministic scanner first extracts git, file, manifest, test, CI/CD, snippet, PR, and issue evidence. Then specialized agents read that evidence and return structured JSON that is merged back into projects, skills, timelines, outputs, and evidence traces.
+Chronos runs prompt-driven repository agents during analysis. The deterministic scanner first extracts git, diff, file-evolution, file, manifest, test, CI/CD, snippet, PR, and issue evidence. Then specialized agents read that evidence and return structured JSON that is merged back into projects, skills, timelines, outputs, and evidence traces.
 
 Prompt files live in:
 
