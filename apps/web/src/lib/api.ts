@@ -180,6 +180,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   repos: () => request<Repository[]>("/repos"),
   accounts: () => request<GitHubAccount[]>("/github/accounts"),
+  updateRepositorySelection: (id: number, selected: boolean) =>
+    request<Repository>(`/repos/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ selected })
+    }),
   profile: () => request<CareerProfile>("/career/profile"),
   agents: () => request<AgentCatalogItem[]>("/analysis/agents"),
   startJob: (repositoryIds: number[]) =>

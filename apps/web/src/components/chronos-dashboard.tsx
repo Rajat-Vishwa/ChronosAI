@@ -31,10 +31,12 @@ import { Panel, PanelBody, PanelHeader } from "@/components/ui/panel";
 
 const STABLE_NODE_TYPES: NodeTypes = {};
 const STABLE_EDGE_TYPES: EdgeTypes = {};
+const EMPTY_REPOS: Repository[] = [];
 
 export function ChronosDashboard() {
   const queryClient = useQueryClient();
   const [selectedRepoIds, setSelectedRepoIds] = useState<number[]>([]);
+  const [selectionTouched, setSelectionTouched] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [activeEvidence, setActiveEvidence] = useState<Evidence | null>(null);
   const [chatText, setChatText] = useState("What did I actually build?");
@@ -60,6 +62,14 @@ export function ChronosDashboard() {
     mutationFn: api.startJob,
     onSuccess: (job) => setJobId(job.id)
   });
+  const updateRepoSelection = useMutation({
+    mutationFn: ({ id, selected }: { id: number; selected: boolean }) => api.updateRepositorySelection(id, selected),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<Repository[]>(["repos"], (current) =>
+        current?.map((repo) => (repo.id === updated.id ? updated : repo))
+      );
+    }
+  });
   const chat = useMutation({
     mutationFn: api.chat,
     onSuccess: (result) => setChatAnswer(result.answer)
@@ -74,14 +84,42 @@ export function ChronosDashboard() {
       queryClient.invalidateQueries({ queryKey: ["repos"] });
       queryClient.invalidateQueries({ queryKey: ["profile"] });
       queryClient.invalidateQueries({ queryKey: ["accounts"] });
+      setSelectionTouched(false);
+      setSelectedRepoIds([]);
     },
     onError: () => setConnectionMessage("Token could not be validated")
   });
 
-  const repos = reposQuery.data ?? [];
+  const repos = reposQuery.data ?? EMPTY_REPOS;
   const profile = profileQuery.data;
-  const selected = selectedRepoIds.length ? selectedRepoIds : repos.filter((repo) => repo.selected).map((repo) => repo.id);
+  const includedRepoIds = useMemo(() => repos.filter((repo) => repo.selected).map((repo) => repo.id), [repos]);
+  const selected = selectionTouched ? selectedRepoIds : includedRepoIds;
   const job = jobQuery.data;
+
+  const setSelectionPreset = (ids: number[]) => {
+    setSelectionTouched(true);
+    setSelectedRepoIds(ids);
+  };
+
+  const toggleSelectedRepo = (id: number) => {
+    setSelectionTouched(true);
+    setSelectedRepoIds((current) => {
+      const base = selectionTouched ? current : selected;
+      return base.includes(id) ? base.filter((item) => item !== id) : [...base, id];
+    });
+  };
+
+  const toggleIncludedRepo = (repo: Repository) => {
+    const nextSelected = !repo.selected;
+    updateRepoSelection.mutate({ id: repo.id, selected: nextSelected });
+    setSelectionTouched(true);
+    setSelectedRepoIds((current) => {
+      const base = selectionTouched ? current : selected;
+      return nextSelected
+        ? Array.from(new Set([...base, repo.id]))
+        : base.filter((item) => item !== repo.id);
+    });
+  };
 
   useEffect(() => {
     if (job?.status === "completed") {
@@ -107,13 +145,12 @@ export function ChronosDashboard() {
             repos={repos}
             selected={selected}
             loading={reposQuery.isLoading}
-            onToggle={(id) =>
-              setSelectedRepoIds((current) =>
-                current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
-              )
-            }
+            onToggle={toggleSelectedRepo}
+            onToggleIncluded={toggleIncludedRepo}
+            onSelectPreset={setSelectionPreset}
             onStart={() => startJob.mutate(selected)}
             starting={startJob.isPending}
+            updatingRepoId={updateRepoSelection.variables?.id}
           />
           <JobProgress job={job} />
           <AgentSystemPanel agents={agentsQuery.data ?? []} loading={agentsQuery.isLoading} />
@@ -244,16 +281,27 @@ function RepoSelector({
   selected,
   loading,
   onToggle,
+  onToggleIncluded,
+  onSelectPreset,
   onStart,
-  starting
+  starting,
+  updatingRepoId
 }: {
   repos: Repository[];
   selected: number[];
   loading: boolean;
   onToggle: (id: number) => void;
+  onToggleIncluded: (repo: Repository) => void;
+  onSelectPreset: (ids: number[]) => void;
   onStart: () => void;
   starting: boolean;
+  updatingRepoId?: number;
 }) {
+  const includedIds = repos.filter((repo) => repo.selected).map((repo) => repo.id);
+  const newOrStaleIds = repos
+    .filter((repo) => ["new", "stale", "failed"].includes(repo.analysis_status))
+    .map((repo) => repo.id);
+
   return (
     <Panel>
       <PanelHeader className="flex items-center justify-between">
@@ -262,25 +310,38 @@ function RepoSelector({
       </PanelHeader>
       <PanelBody className="space-y-3">
         {loading ? <SkeletonRows /> : null}
+        <div className="grid grid-cols-3 gap-2">
+          <Button className="h-8 px-2 text-xs" variant="secondary" onClick={() => onSelectPreset(newOrStaleIds)} disabled={!newOrStaleIds.length}>
+            New/Stale
+          </Button>
+          <Button className="h-8 px-2 text-xs" variant="secondary" onClick={() => onSelectPreset(includedIds)} disabled={!includedIds.length}>
+            Included
+          </Button>
+          <Button className="h-8 px-2 text-xs" variant="secondary" onClick={() => onSelectPreset(repos.map((repo) => repo.id))} disabled={!repos.length}>
+            All
+          </Button>
+        </div>
         <div className="max-h-[330px] space-y-2 overflow-auto pr-1">
           {repos.map((repo) => {
             const checked = selected.includes(repo.id);
             return (
-              <button
+              <div
                 key={repo.id}
-                onClick={() => onToggle(repo.id)}
-                className="w-full rounded-chronos border border-chronos-line bg-chronos-panel2 p-3 text-left transition hover:border-chronos-blue/70"
+                className="rounded-chronos border border-chronos-line bg-chronos-panel2 p-3 transition hover:border-chronos-blue/70"
               >
                 <div className="flex items-start gap-3">
-                  <span
+                  <button
+                    type="button"
+                    onClick={() => onToggle(repo.id)}
+                    aria-label={`${checked ? "Remove" : "Add"} ${repo.full_name} from this analysis run`}
                     className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
                       checked ? "border-chronos-blue bg-chronos-blue" : "border-chronos-line"
                     }`}
                   >
                     {checked ? <CheckCircle2 className="h-3 w-3 text-white" /> : null}
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm font-medium">{repo.full_name}</span>
+                  </button>
+                  <button type="button" onClick={() => onToggle(repo.id)} className="min-w-0 flex-1 text-left">
+                    <span className="block truncate text-sm font-medium text-chronos-text">{repo.full_name}</span>
                     <span className="mt-1 line-clamp-2 block text-xs text-chronos-muted">
                       {repo.description ?? repo.language ?? "Repository ready for analysis"}
                     </span>
@@ -297,9 +358,18 @@ function RepoSelector({
                         analyzed {new Date(repo.last_analyzed_at).toLocaleDateString()}
                       </span>
                     ) : null}
-                  </span>
+                  </button>
+                  <Button
+                    className="h-7 shrink-0 px-2 text-xs"
+                    variant={repo.selected ? "secondary" : "ghost"}
+                    onClick={() => onToggleIncluded(repo)}
+                    disabled={updatingRepoId === repo.id}
+                    title={repo.selected ? "Included in default profile analysis" : "Excluded from default profile analysis"}
+                  >
+                    {updatingRepoId === repo.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : repo.selected ? "Included" : "Include"}
+                  </Button>
                 </div>
-              </button>
+              </div>
             );
           })}
         </div>

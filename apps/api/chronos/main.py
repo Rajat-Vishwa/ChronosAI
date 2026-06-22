@@ -22,6 +22,7 @@ from chronos.models import (
     GeneratedOutput,
     GitHubAccount,
     ProjectSummary,
+    Repository,
     Skill,
     TimelineEvent,
     User,
@@ -39,6 +40,7 @@ from chronos.schemas import (
     GitHubTokenOut,
     ProjectSummaryOut,
     RepositoryOut,
+    RepositorySelectionIn,
     SkillOut,
     TimelineEventOut,
 )
@@ -178,6 +180,23 @@ def list_repos(
     user: User = Depends(get_or_create_user),
 ) -> list:
     return sync_repositories(db, user)
+
+
+@app.patch("/repos/{repo_id}", response_model=RepositoryOut)
+def update_repository_selection(
+    repo_id: int,
+    payload: RepositorySelectionIn,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_or_create_user),
+) -> Repository:
+    repo = db.get(Repository, repo_id)
+    if not repo or repo.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    repo.selected = payload.selected
+    db.add(repo)
+    db.commit()
+    db.refresh(repo)
+    return repo
 
 
 @app.post("/analysis/jobs", response_model=AnalysisJobOut)

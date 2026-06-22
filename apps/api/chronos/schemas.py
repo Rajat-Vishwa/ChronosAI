@@ -32,6 +32,10 @@ class AnalysisJobCreate(BaseModel):
     repository_ids: list[int] = Field(min_length=1)
 
 
+class RepositorySelectionIn(BaseModel):
+    selected: bool
+
+
 class GitHubTokenIn(BaseModel):
     token: str = Field(min_length=20, max_length=512)
 

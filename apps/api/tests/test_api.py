@@ -99,6 +99,32 @@ def test_github_accounts_endpoint_lists_connected_accounts(db_session) -> None:
     assert response.json()[0]["login"] == "local-dev"
 
 
+def test_repository_selection_can_be_persisted(db_session) -> None:
+    user = User(name="Local Dev")
+    db_session.add(user)
+    db_session.flush()
+    repo = Repository(
+        user_id=user.id,
+        github_id="456",
+        name="private-api",
+        full_name="local-dev/private-api",
+        private=False,
+        fork=False,
+        selected=False,
+    )
+    db_session.add(repo)
+    db_session.commit()
+
+    with TestClient(app) as client:
+        client.cookies.set("chronos_user_id", str(user.id))
+        response = client.patch(f"/repos/{repo.id}", json={"selected": True})
+
+    db_session.refresh(repo)
+    assert response.status_code == 200
+    assert response.json()["selected"] is True
+    assert repo.selected is True
+
+
 def test_chat_endpoint_uses_career_memory_service(monkeypatch) -> None:
     def fake_answer(db, user, message, settings):
         return f"Answered: {message}", ["evidence-1"]
