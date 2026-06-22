@@ -98,6 +98,12 @@ export type AnalysisJob = {
   finished_at: string | null;
 };
 
+export type GitHubTokenConnectResult = {
+  user_id: number;
+  login: string;
+  repository_count: number;
+};
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_URL}${path}`, {
     credentials: "include",
@@ -123,10 +129,14 @@ export const api = {
       body: JSON.stringify({ repository_ids: repositoryIds })
     }),
   job: (id: string) => request<AnalysisJob>(`/analysis/jobs/${id}`),
+  connectGitHubToken: (token: string) =>
+    request<GitHubTokenConnectResult>("/auth/github/token", {
+      method: "POST",
+      body: JSON.stringify({ token })
+    }),
   chat: (message: string) =>
     request<{ answer: string; evidence_ids: string[] }>("/chat", {
       method: "POST",
       body: JSON.stringify({ message })
     })
 };
-

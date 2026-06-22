@@ -16,7 +16,12 @@ def test_azure_provider_selected_when_configured() -> None:
 
 
 def test_missing_azure_config_falls_back_to_mock() -> None:
-    settings = Settings(CHRONOS_LLM_PROVIDER="azure_openai")
+    settings = Settings(
+        CHRONOS_LLM_PROVIDER="azure_openai",
+        AZURE_OPENAI_API_KEY="",
+        AZURE_OPENAI_ENDPOINT="",
+        AZURE_OPENAI_DEPLOYMENT="",
+    )
 
     provider = get_llm_provider(settings)
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from git import Repo
 from sqlalchemy.orm import Session
@@ -20,6 +21,7 @@ from chronos.models import (
     AnalysisJob,
     EvidenceItem,
     GeneratedOutput,
+    GitHubAccount,
     ProjectSummary,
     Repository,
     Skill,
@@ -110,7 +112,7 @@ def _analyze_single_repository(db: Session, job: AnalysisJob, repository: Reposi
     if not repository.clone_url:
         return analyze_metadata_only(repository.full_name, repository.description, repository.language)
 
-    clone_url = repository.clone_url
+    clone_url = _clone_url_for_repository(db, repository)
     args = {}
     if settings.git_clone_depth > 0:
         args["depth"] = settings.git_clone_depth
@@ -147,6 +149,20 @@ def _persist_evidence(db: Session, job: AnalysisJob, repository: Repository, res
         evidence_map[candidate.local_id] = item.id
     db.commit()
     return evidence_map
+
+
+def _clone_url_for_repository(db: Session, repository: Repository) -> str | None:
+    if not repository.clone_url:
+        return None
+    if not repository.private:
+        return repository.clone_url
+
+    account = db.query(GitHubAccount).filter(GitHubAccount.user_id == repository.user_id).first()
+    if not account or not account.access_token:
+        return repository.clone_url
+
+    token = quote(account.access_token, safe="")
+    return repository.clone_url.replace("https://", f"https://x-access-token:{token}@")
 
 
 def _evidence_url(repository: Repository, candidate) -> str | None:

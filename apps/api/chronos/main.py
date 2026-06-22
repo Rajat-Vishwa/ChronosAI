@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
@@ -18,6 +18,7 @@ from chronos.models import (
     ChatMessage,
     EvidenceItem,
     GeneratedOutput,
+    GitHubAccount,
     ProjectSummary,
     Skill,
     TimelineEvent,
@@ -31,6 +32,8 @@ from chronos.schemas import (
     ChatOut,
     EvidenceOut,
     GeneratedOutputOut,
+    GitHubTokenIn,
+    GitHubTokenOut,
     ProjectSummaryOut,
     RepositoryOut,
     SkillOut,
@@ -58,12 +61,24 @@ app.add_middleware(
 )
 
 
-def get_or_create_user(request: Request, db: Session = Depends(get_db)) -> User:
+def get_or_create_user(
+    request: Request,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> User:
     cookie = request.cookies.get("chronos_user_id")
     if cookie:
         user = db.get(User, int(cookie)) if cookie.isdigit() else None
         if user:
             return user
+
+    account = db.query(GitHubAccount).order_by(GitHubAccount.id).first()
+    if account:
+        return account.user
+
+    if settings.github_token:
+        return sync_github_account(db, settings.github_token, "env:GITHUB_TOKEN")
+
     user = db.query(User).order_by(User.id).first()
     if not user:
         user = User(name="Demo Engineer", email="demo@chronos.local")
@@ -109,6 +124,23 @@ async def github_callback(
     response.set_cookie("chronos_user_id", str(user.id), httponly=True, samesite="lax")
     response.delete_cookie("chronos_oauth_state")
     return response
+
+
+@app.post("/auth/github/token", response_model=GitHubTokenOut)
+def github_token_connect(
+    payload: GitHubTokenIn,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> dict:
+    user = sync_github_account(db, payload.token, "pat")
+    repositories = sync_repositories(db, user)
+    response.set_cookie("chronos_user_id", str(user.id), httponly=True, samesite="lax")
+    account = db.query(GitHubAccount).filter(GitHubAccount.user_id == user.id).first()
+    return {
+        "user_id": user.id,
+        "login": account.login if account else user.name,
+        "repository_count": len(repositories),
+    }
 
 
 @app.get("/repos", response_model=list[RepositoryOut])

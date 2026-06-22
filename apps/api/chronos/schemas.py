@@ -25,6 +25,16 @@ class AnalysisJobCreate(BaseModel):
     repository_ids: list[int] = Field(min_length=1)
 
 
+class GitHubTokenIn(BaseModel):
+    token: str = Field(min_length=20, max_length=512)
+
+
+class GitHubTokenOut(BaseModel):
+    user_id: int
+    login: str
+    repository_count: int
+
+
 class AnalysisJobOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -119,4 +129,3 @@ class GeneratedOutputOut(BaseModel):
     content: dict[str, Any] | list[Any]
     evidence_ids: list[str]
     created_at: datetime
-

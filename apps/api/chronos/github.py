@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import timezone
 from urllib.parse import urlencode
 
 import httpx
@@ -51,22 +50,30 @@ async def exchange_code_for_token(settings: Settings, code: str) -> tuple[str, s
 
 
 def sync_github_account(db: Session, token: str, scopes: str | None) -> User:
-    gh = Github(token)
-    gh_user = gh.get_user()
+    gh = Github(token.strip())
+    try:
+        gh_user = gh.get_user()
+        github_id = str(gh_user.id)
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="GitHub token could not be validated") from exc
+
     email = gh_user.email
     if not email:
-        emails = [e for e in gh_user.get_emails() if e.primary]
-        email = emails[0].email if emails else None
+        try:
+            emails = [e for e in gh_user.get_emails() if e.primary]
+            email = emails[0].email if emails else None
+        except Exception:
+            email = None
 
     account = (
-        db.query(GitHubAccount).filter(GitHubAccount.github_id == str(gh_user.id)).one_or_none()
+        db.query(GitHubAccount).filter(GitHubAccount.github_id == github_id).one_or_none()
     )
     if account:
         user = account.user
         user.name = gh_user.name or gh_user.login
         user.email = email
         user.avatar_url = gh_user.avatar_url
-        account.access_token = token
+        account.access_token = token.strip()
         account.scopes = scopes
     else:
         user = User(name=gh_user.name or gh_user.login, email=email, avatar_url=gh_user.avatar_url)
@@ -74,9 +81,9 @@ def sync_github_account(db: Session, token: str, scopes: str | None) -> User:
         db.flush()
         account = GitHubAccount(
             user_id=user.id,
-            github_id=str(gh_user.id),
+            github_id=github_id,
             login=gh_user.login,
-            access_token=token,
+            access_token=token.strip(),
             scopes=scopes,
         )
         db.add(account)
@@ -162,4 +169,3 @@ def seed_demo_repositories(db: Session, user: User) -> list[Repository]:
     db.add_all(demos)
     db.commit()
     return db.query(Repository).filter(Repository.user_id == user.id).order_by(Repository.full_name).all()
-

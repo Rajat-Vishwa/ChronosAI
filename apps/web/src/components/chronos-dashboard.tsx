@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import ReactFlow, { Background, Controls, Edge, EdgeTypes, Node, NodeTypes } from "reactflow";
 import { motion } from "framer-motion";
@@ -15,16 +15,16 @@ import {
   FileText,
   GitBranch,
   GitPullRequest,
+  KeyRound,
   Layers3,
   Loader2,
   MessageSquareText,
   Network,
   Play,
   Search,
-  ShieldCheck,
   Sparkles
 } from "lucide-react";
-import { api, API_URL, CareerProfile, Evidence, Repository } from "@/lib/api";
+import { api, CareerProfile, Evidence, Repository } from "@/lib/api";
 import { formatPercent, shortEvidence } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Panel, PanelBody, PanelHeader } from "@/components/ui/panel";
@@ -39,6 +39,8 @@ export function ChronosDashboard() {
   const [activeEvidence, setActiveEvidence] = useState<Evidence | null>(null);
   const [chatText, setChatText] = useState("What did I actually build?");
   const [chatAnswer, setChatAnswer] = useState<string>("");
+  const [githubToken, setGithubToken] = useState("");
+  const [connectionMessage, setConnectionMessage] = useState("");
 
   const reposQuery = useQuery({ queryKey: ["repos"], queryFn: api.repos });
   const profileQuery = useQuery({ queryKey: ["profile"], queryFn: api.profile });
@@ -60,15 +62,27 @@ export function ChronosDashboard() {
     mutationFn: api.chat,
     onSuccess: (result) => setChatAnswer(result.answer)
   });
+  const connectToken = useMutation({
+    mutationFn: api.connectGitHubToken,
+    onSuccess: (result) => {
+      setGithubToken("");
+      setConnectionMessage(`Connected ${result.login} · ${result.repository_count} repositories`);
+      queryClient.invalidateQueries({ queryKey: ["repos"] });
+      queryClient.invalidateQueries({ queryKey: ["profile"] });
+    },
+    onError: () => setConnectionMessage("Token could not be validated")
+  });
 
   const repos = reposQuery.data ?? [];
   const profile = profileQuery.data;
   const selected = selectedRepoIds.length ? selectedRepoIds : repos.filter((repo) => repo.selected).map((repo) => repo.id);
   const job = jobQuery.data;
 
-  if (job?.status === "completed") {
-    queryClient.invalidateQueries({ queryKey: ["profile"] });
-  }
+  useEffect(() => {
+    if (job?.status === "completed") {
+      queryClient.invalidateQueries({ queryKey: ["profile"] });
+    }
+  }, [job?.status, queryClient]);
 
   return (
     <main className="min-h-screen">
@@ -76,6 +90,13 @@ export function ChronosDashboard() {
       <div className="mx-auto grid w-full max-w-[1480px] gap-4 px-4 py-4 lg:grid-cols-[280px_1fr_360px]">
         <aside className="space-y-4">
           <IdentityPanel profile={profile} />
+          <GitHubTokenPanel
+            token={githubToken}
+            setToken={setGithubToken}
+            loading={connectToken.isPending}
+            message={connectionMessage}
+            onConnect={() => connectToken.mutate(githubToken)}
+          />
           <RepoSelector
             repos={repos}
             selected={selected}
@@ -128,18 +149,10 @@ function TopBar() {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <a href={`${API_URL}/auth/github/login`} className="hidden sm:block">
-            <Button variant="secondary">
-              <GitBranch className="h-4 w-4" />
-              Public GitHub
-            </Button>
-          </a>
-          <a href={`${API_URL}/auth/github/login?include_private=true`}>
-            <Button variant="primary">
-              <ShieldCheck className="h-4 w-4" />
-              Connect Private
-            </Button>
-          </a>
+          <div className="hidden items-center gap-2 rounded-chronos border border-chronos-line bg-chronos-panel2 px-3 py-2 text-sm text-chronos-muted sm:flex">
+            <KeyRound className="h-4 w-4 text-chronos-blue" />
+            Local token mode
+          </div>
         </div>
       </div>
     </header>
@@ -165,6 +178,43 @@ function IdentityPanel({ profile }: { profile?: CareerProfile }) {
           <Badge icon={<Search className="h-3.5 w-3.5" />} label={`${profile?.scorecard.evidence ?? 0} evidence`} />
           <Badge icon={<Clock3 className="h-3.5 w-3.5" />} label={`${profile?.scorecard.years ?? 0} years`} />
         </div>
+      </PanelBody>
+    </Panel>
+  );
+}
+
+function GitHubTokenPanel({
+  token,
+  setToken,
+  loading,
+  message,
+  onConnect
+}: {
+  token: string;
+  setToken: (value: string) => void;
+  loading: boolean;
+  message: string;
+  onConnect: () => void;
+}) {
+  return (
+    <Panel>
+      <PanelHeader className="flex items-center justify-between">
+        <div className="text-sm font-semibold">GitHub PAT</div>
+        <KeyRound className="h-4 w-4 text-chronos-blue" />
+      </PanelHeader>
+      <PanelBody className="space-y-3">
+        <input
+          type="password"
+          value={token}
+          onChange={(event) => setToken(event.target.value)}
+          placeholder="github_pat_..."
+          className="h-10 w-full rounded-chronos border border-chronos-line bg-chronos-panel2 px-3 text-sm outline-none focus:border-chronos-blue"
+        />
+        <Button className="w-full" variant="primary" onClick={onConnect} disabled={loading || token.trim().length < 20}>
+          {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
+          Connect Token
+        </Button>
+        {message ? <div className="rounded-chronos bg-chronos-panel2 px-3 py-2 text-xs text-chronos-muted">{message}</div> : null}
       </PanelBody>
     </Panel>
   );

@@ -39,7 +39,22 @@ $env:CHRONOS_DATABASE_URL="postgresql+psycopg://chronos:chronos@localhost:5432/c
 $env:CHRONOS_REDIS_URL="redis://localhost:6379/0"
 ```
 
-## GitHub OAuth
+## GitHub Personal Access Token
+
+For local analysis, a GitHub Personal Access Token is the simplest path. Paste it into the dashboard's `GitHub PAT` panel, or set it in your ignored local `.env` file:
+
+```powershell
+GITHUB_TOKEN=github_pat_your_token
+```
+
+Recommended fine-grained token access:
+
+- Repository access: select only the repositories you want Chronos to scan.
+- Repository permissions: `Contents: Read-only` and `Metadata: Read-only`.
+
+Chronos stores the token only in the local ignored SQLite database so it can list and clone selected private repositories during analysis.
+
+## Optional GitHub OAuth
 
 Create a GitHub OAuth app with callback:
 
@@ -47,7 +62,7 @@ Create a GitHub OAuth app with callback:
 http://localhost:8000/auth/github/callback
 ```
 
-Set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. Public repositories use `public_repo`; private repositories are requested only when the user starts the login flow with private access enabled.
+Set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. Public repositories use `public_repo`; private repositories are requested only when the user starts the login flow with private access enabled. OAuth is optional and not required for local PAT-based analysis.
 
 ## Azure OpenAI
 
