@@ -1,7 +1,22 @@
-from chronos.analysis.jobs import _clone_url_for_repository, _rewrite_agent_output_evidence, run_analysis_job
+from chronos.analysis.jobs import (
+    _clear_repository_memory,
+    _clone_url_for_repository,
+    _rewrite_agent_output_evidence,
+    run_analysis_job,
+)
 from chronos.config import Settings
 from chronos.github import repository_fingerprint
-from chronos.models import AnalysisJob, GitHubAccount, ProjectSummary, Repository, User
+from chronos.models import (
+    AnalysisJob,
+    EvidenceItem,
+    GeneratedOutput,
+    GitHubAccount,
+    ProjectSummary,
+    Repository,
+    Skill,
+    TimelineEvent,
+    User,
+)
 
 
 def test_private_clone_url_uses_stored_pat(db_session) -> None:
@@ -89,6 +104,103 @@ def test_agent_output_evidence_is_rewritten_to_database_ids() -> None:
         {"text": "Evidence-backed bullet", "evidence_ids": ["db-1"]},
         {"text": "Nested story", "details": {"evidence_ids": ["db-2"]}},
     ]
+
+
+def test_clear_repository_memory_removes_stale_derived_artifacts(db_session) -> None:
+    user = User(name="Local Dev")
+    db_session.add(user)
+    db_session.flush()
+    repo = Repository(
+        user_id=user.id,
+        github_id="456",
+        name="private-api",
+        full_name="local-dev/private-api",
+        private=False,
+        fork=False,
+    )
+    other_repo = Repository(
+        user_id=user.id,
+        github_id="789",
+        name="dashboard",
+        full_name="local-dev/dashboard",
+        private=False,
+        fork=False,
+    )
+    db_session.add_all([repo, other_repo])
+    db_session.flush()
+    evidence = EvidenceItem(
+        user_id=user.id,
+        repository_id=repo.id,
+        kind="feature",
+        title="Old evidence",
+        summary="Old repo memory",
+    )
+    other_evidence = EvidenceItem(
+        user_id=user.id,
+        repository_id=other_repo.id,
+        kind="feature",
+        title="Other evidence",
+        summary="Other repo memory",
+    )
+    db_session.add_all([evidence, other_evidence])
+    db_session.flush()
+    project = ProjectSummary(
+        user_id=user.id,
+        repository_id=repo.id,
+        title=repo.full_name,
+        description="Old project",
+        architecture="Old architecture",
+        contribution="Old contribution",
+        tech_stack=["Python"],
+        achievements=[],
+        evidence_ids=[evidence.id],
+    )
+    db_session.add(project)
+    db_session.flush()
+    db_session.add_all(
+        [
+            Skill(
+                user_id=user.id,
+                name="FastAPI",
+                category="Framework",
+                level="Advanced",
+                confidence=0.9,
+                evidence_ids=[evidence.id],
+                project_ids=[project.id],
+            ),
+            TimelineEvent(
+                user_id=user.id,
+                title="Old event",
+                summary="Old timeline",
+                evidence_ids=[evidence.id],
+            ),
+            GeneratedOutput(
+                user_id=user.id,
+                type="resume_bullets",
+                title="Old output",
+                content=[{"text": "Old", "evidence_ids": [evidence.id]}],
+                evidence_ids=[evidence.id],
+            ),
+            GeneratedOutput(
+                user_id=user.id,
+                type="resume_bullets",
+                title="Other output",
+                content=[{"text": "Other", "evidence_ids": [other_evidence.id]}],
+                evidence_ids=[other_evidence.id],
+            ),
+        ]
+    )
+    db_session.commit()
+
+    _clear_repository_memory(db_session, user.id, repo)
+
+    assert db_session.query(EvidenceItem).filter(EvidenceItem.repository_id == repo.id).count() == 0
+    assert db_session.query(ProjectSummary).filter(ProjectSummary.repository_id == repo.id).count() == 0
+    assert db_session.query(Skill).filter(Skill.user_id == user.id).count() == 0
+    assert db_session.query(TimelineEvent).filter(TimelineEvent.user_id == user.id).count() == 0
+    remaining_outputs = db_session.query(GeneratedOutput).filter(GeneratedOutput.user_id == user.id).all()
+    assert [output.title for output in remaining_outputs] == ["Other output"]
+    assert db_session.query(EvidenceItem).filter(EvidenceItem.repository_id == other_repo.id).count() == 1
 
 
 def test_run_analysis_job_reuses_completed_repository(monkeypatch, db_session) -> None:

@@ -113,6 +113,7 @@ def run_analysis_job(job_id: str) -> None:
             repository.last_analysis_error = None
             db.add(repository)
             db.commit()
+            _clear_repository_memory(db, job.user_id, repository)
             result = _analyze_single_repository(db, job, repository)
             _append_agent_job_traces(db, job, repository, result)
             evidence_map = _persist_evidence(db, job, repository, result)
@@ -444,6 +445,46 @@ def _map_local_evidence_ids(local_ids: list, evidence_map: dict[str, str]) -> li
         if evidence_id and evidence_id not in mapped:
             mapped.append(evidence_id)
     return mapped
+
+
+def _clear_repository_memory(db: Session, user_id: int, repository: Repository) -> None:
+    evidence_ids = [
+        item.id
+        for item in db.query(EvidenceItem.id)
+        .filter(EvidenceItem.user_id == user_id, EvidenceItem.repository_id == repository.id)
+        .all()
+    ]
+    project_ids = [
+        item.id
+        for item in db.query(ProjectSummary.id)
+        .filter(ProjectSummary.user_id == user_id, ProjectSummary.repository_id == repository.id)
+        .all()
+    ]
+    if evidence_ids:
+        for model in (GeneratedOutput, TimelineEvent, Skill):
+            for item in db.query(model).filter(model.user_id == user_id).all():
+                if _overlaps(item.evidence_ids or [], evidence_ids):
+                    db.delete(item)
+    if project_ids:
+        for skill in db.query(Skill).filter(Skill.user_id == user_id).all():
+            if _overlaps(skill.project_ids or [], project_ids):
+                db.delete(skill)
+        (
+            db.query(ProjectSummary)
+            .filter(ProjectSummary.user_id == user_id, ProjectSummary.repository_id == repository.id)
+            .delete(synchronize_session=False)
+        )
+    (
+        db.query(EvidenceItem)
+        .filter(EvidenceItem.user_id == user_id, EvidenceItem.repository_id == repository.id)
+        .delete(synchronize_session=False)
+    )
+    db.commit()
+
+
+def _overlaps(left: list, right: list) -> bool:
+    right_set = {str(value) for value in right}
+    return any(str(value) in right_set for value in left)
 
 
 def _repository_fingerprint(repository: Repository) -> str:
