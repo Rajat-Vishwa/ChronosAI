@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import Counter
 from pathlib import Path
 
 from chronos.analysis.analyzer import AnalysisResult, EvidenceCandidate
@@ -150,4 +149,3 @@ def _signals(text: str) -> list[str]:
         if any(needle in lowered for needle in needles):
             found.append(name)
     return found
-

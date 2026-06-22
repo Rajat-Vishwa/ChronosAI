@@ -73,7 +73,6 @@ def analyze_repository(repo_path: Path, repo_name: str, description: str | None 
 
     feature_findings, feature_evidence = infer_features(repo_path, files, stack)
     evidence.extend(feature_evidence)
-    local_by_key = {item.source_id or item.file_path or item.title: item.local_id for item in evidence}
     for feature in feature_findings:
         if not feature.evidence_local_ids:
             matches = [

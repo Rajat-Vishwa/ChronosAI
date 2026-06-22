@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from chronos.analysis.agent_runner import get_agent_catalog
 from chronos.analysis.jobs import run_analysis_job
-from chronos.analysis.llm import get_llm_provider
+from chronos.career_memory import answer_career_question, generate_career_output
 from chronos.config import Settings, get_settings
 from chronos.db import get_db, init_db
 from chronos.github import build_login_url, exchange_code_for_token, seed_demo_repositories, sync_github_account, sync_repositories
@@ -32,7 +32,6 @@ from chronos.schemas import (
     CareerProfileOut,
     ChatIn,
     ChatOut,
-    EvidenceOut,
     GeneratedOutputOut,
     GitHubTokenIn,
     GitHubTokenOut,
@@ -259,20 +258,7 @@ def chat(
     user: User = Depends(get_or_create_user),
     settings: Settings = Depends(get_settings),
 ) -> dict:
-    evidence = _evidence(db, user)[:30]
-    context = [
-        {
-            "id": item.id,
-            "title": item.title,
-            "summary": item.summary,
-            "file_path": item.file_path,
-            "commit_sha": item.commit_sha,
-        }
-        for item in evidence
-    ]
-    provider = get_llm_provider(settings)
-    answer = provider.answer(payload.message, context)
-    evidence_ids = [item["id"] for item in context[:5]]
+    answer, evidence_ids = answer_career_question(db, user, payload.message, settings)
     db.add(ChatMessage(user_id=user.id, role="user", content=payload.message, evidence_ids=[]))
     db.add(ChatMessage(user_id=user.id, role="assistant", content=answer, evidence_ids=evidence_ids))
     db.commit()
@@ -284,6 +270,7 @@ def generate_output(
     output_type: str,
     db: Session = Depends(get_db),
     user: User = Depends(get_or_create_user),
+    settings: Settings = Depends(get_settings),
 ) -> GeneratedOutput:
     existing = (
         db.query(GeneratedOutput)
@@ -293,19 +280,11 @@ def generate_output(
     )
     if existing:
         return existing
-    evidence = _evidence(db, user)[:5]
-    if not evidence:
-        raise HTTPException(status_code=400, detail="Run repository analysis before generating outputs")
-    output = GeneratedOutput(
-        user_id=user.id,
-        type=output_type,
-        title=f"Generated {output_type.replace('_', ' ')}",
-        content={
-            "text": "Generated outputs require a completed repository analysis. This placeholder is evidence-backed.",
-            "evidence_ids": [item.id for item in evidence],
-        },
-        evidence_ids=[item.id for item in evidence],
-    )
+    try:
+        output_payload = generate_career_output(db, user, output_type, settings)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    output = GeneratedOutput(user_id=user.id, **output_payload)
     db.add(output)
     db.commit()
     db.refresh(output)

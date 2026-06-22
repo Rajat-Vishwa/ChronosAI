@@ -31,7 +31,7 @@ def run_dev() -> None:
         [npm, "run", "dev"],
     ]
     print(f"Chronos API: http://localhost:{api_port}")
-    print(f"Chronos web: http://localhost:3000")
+    print("Chronos web: http://localhost:3000")
     print(f"Chronos web using NEXT_PUBLIC_API_URL={api_url}")
 
     processes = [subprocess.Popen(command, cwd=ROOT, env=os.environ.copy()) for command in commands]

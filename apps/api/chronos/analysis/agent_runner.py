@@ -22,7 +22,7 @@ class AgentSpec:
     prompt_file: str
 
 
-AGENT_SPECS = [
+REPOSITORY_AGENT_SPECS = [
     AgentSpec("repository_agent", "heavy", "repository_agent.md"),
     AgentSpec("contribution_agent", "heavy", "contribution_agent.md"),
     AgentSpec("feature_reconstruction_agent", "heavy", "feature_reconstruction_agent.md"),
@@ -34,6 +34,13 @@ AGENT_SPECS = [
     AgentSpec("output_writer_agent", "heavy", "output_writer_agent.md"),
 ]
 
+MEMORY_AGENT_SPECS = [
+    AgentSpec("career_chat_agent", "heavy", "career_chat_agent.md"),
+    AgentSpec("career_output_agent", "heavy", "career_output_agent.md"),
+]
+
+AGENT_SPECS = REPOSITORY_AGENT_SPECS
+
 
 def get_agent_catalog(include_prompts: bool = True) -> list[dict]:
     return [
@@ -44,7 +51,7 @@ def get_agent_catalog(include_prompts: bool = True) -> list[dict]:
             "prompt_file": spec.prompt_file,
             "prompt": _load_prompt(spec) if include_prompts else None,
         }
-        for spec in AGENT_SPECS
+        for spec in [*REPOSITORY_AGENT_SPECS, *MEMORY_AGENT_SPECS]
     ]
 
 
@@ -62,7 +69,7 @@ def run_repository_agents(
     provider = provider or get_agent_llm_provider(settings)
     provider_name = provider.__class__.__name__
 
-    for spec in AGENT_SPECS:
+    for spec in REPOSITORY_AGENT_SPECS:
         prompt = _load_prompt(spec)
         payload = {
             **context,

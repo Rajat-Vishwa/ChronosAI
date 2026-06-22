@@ -73,3 +73,35 @@ def test_github_token_connect_sets_local_account(monkeypatch) -> None:
     assert response.json()["login"] == "local-dev"
     assert response.json()["repository_count"] == 1
     assert "chronos_user_id" in response.cookies
+
+
+def test_chat_endpoint_uses_career_memory_service(monkeypatch) -> None:
+    def fake_answer(db, user, message, settings):
+        return f"Answered: {message}", ["evidence-1"]
+
+    monkeypatch.setattr("chronos.main.answer_career_question", fake_answer)
+
+    with TestClient(app) as client:
+        response = client.post("/chat", json={"message": "What did I build?"})
+
+    assert response.status_code == 200
+    assert response.json() == {"answer": "Answered: What did I build?", "evidence_ids": ["evidence-1"]}
+
+
+def test_output_endpoint_uses_career_output_service(monkeypatch) -> None:
+    def fake_output(db, user, output_type, settings):
+        return {
+            "type": output_type,
+            "title": "Generated resume bullets",
+            "content": [{"text": "Built Chronos.", "evidence_ids": ["evidence-1"]}],
+            "evidence_ids": ["evidence-1"],
+        }
+
+    monkeypatch.setattr("chronos.main.generate_career_output", fake_output)
+
+    with TestClient(app) as client:
+        response = client.post("/outputs/resume_bullets")
+
+    assert response.status_code == 200
+    assert response.json()["title"] == "Generated resume bullets"
+    assert response.json()["evidence_ids"] == ["evidence-1"]

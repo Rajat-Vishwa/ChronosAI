@@ -36,8 +36,29 @@ class MockLLMProvider:
         files = payload.get("files", [])
         stack = payload.get("deterministic_analysis", {}).get("tech_stack", [])
         repo = payload.get("repository", {}).get("name", "repository")
-        ids = [item.get("local_id") for item in evidence[:5] if item.get("local_id")]
+        ids = [item.get("local_id") or item.get("id") for item in evidence[:5] if item.get("local_id") or item.get("id")]
         file_names = [item.get("path") for item in files[:6] if item.get("path")]
+        agent_name = payload.get("agent", {}).get("name")
+        if agent_name == "career_chat_agent":
+            return {
+                "answer": (
+                    "Chronos found evidence-backed career memory for this question. "
+                    f"The strongest supporting evidence is {', '.join(ids[:3]) or 'not available yet'}."
+                ),
+                "evidence_ids": ids[:5],
+            }
+        if agent_name == "career_output_agent":
+            output_type = payload.get("requested_output_type", "career_output")
+            return {
+                "title": f"Evidence-backed {output_type.replace('_', ' ')}",
+                "content": [
+                    {
+                        "text": "Built evidence-backed engineering work from repository artifacts.",
+                        "evidence_ids": ids[:3],
+                    }
+                ],
+                "evidence_ids": ids[:3],
+            }
         return {
             "summary": f"Mock agent analysis for {repo} based on {len(evidence)} evidence items.",
             "purpose": payload.get("repository", {}).get("description") or f"{repo} software project",

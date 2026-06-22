@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import shutil
 from datetime import UTC, datetime
-from pathlib import Path
 from urllib.parse import quote
 
 from git import Repo
@@ -31,7 +30,6 @@ from chronos.models import (
 
 
 def run_analysis_job(job_id: str) -> None:
-    settings = get_settings()
     db = SessionLocal()
     job = db.get(AnalysisJob, job_id)
     if not job:
