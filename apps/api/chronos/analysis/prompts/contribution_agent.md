@@ -6,6 +6,6 @@ Focus on:
 - Ownership areas.
 - Personally built features.
 - Refactors, migrations, or systems work.
-- Collaboration signals only when evidence supports them.
+- PR and issue evidence for delivered work, reviews, bug fixes, regressions, or collaboration.
+- Collaboration signals only when PR/issue evidence supports them.
 - Avoid claiming leadership unless PR/review/discussion evidence exists.
-

@@ -67,7 +67,7 @@ Set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. Public repositories use `publ
 
 ## AI Agent Analysis
 
-Chronos runs prompt-driven repository agents during analysis. The deterministic scanner first extracts git, file, manifest, test, CI/CD, and snippet evidence. Then specialized agents read that evidence and return structured JSON that is merged back into projects, skills, timelines, outputs, and evidence traces.
+Chronos runs prompt-driven repository agents during analysis. The deterministic scanner first extracts git, file, manifest, test, CI/CD, snippet, PR, and issue evidence. Then specialized agents read that evidence and return structured JSON that is merged back into projects, skills, timelines, outputs, and evidence traces.
 
 Prompt files live in:
 
@@ -80,6 +80,7 @@ Agent orchestration lives in:
 ```text
 apps/api/chronos/analysis/agent_runner.py
 apps/api/chronos/analysis/context.py
+apps/api/chronos/analysis/github_metadata.py
 ```
 
 Configured agents:
@@ -93,6 +94,10 @@ Configured agents:
 - Timeline Agent
 - Skill Extraction Agent
 - Output Writer Agent
+- Career Chat Agent
+- Career Output Agent
+
+Set `CHRONOS_GITHUB_METADATA_MAX_ITEMS` to control how many recent PRs and issues Chronos fetches from GitHub per selected repository. PR and issue bodies are stored only as evidence snippets, with source URLs pointing back to GitHub.
 
 Chronos uses Azure OpenAI by default when these values are present in your ignored local `.env` file. The heavy model is used for deep repository, contribution, architecture, feature, and output-writing work:
 

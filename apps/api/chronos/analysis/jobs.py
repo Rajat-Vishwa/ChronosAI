@@ -15,6 +15,7 @@ from chronos.analysis.agents import (
     build_timeline_events,
 )
 from chronos.analysis.analyzer import analyze_metadata_only, analyze_repository
+from chronos.analysis.github_metadata import extract_github_repository_evidence
 from chronos.config import get_settings
 from chronos.db import SessionLocal
 from chronos.models import (
@@ -112,7 +113,12 @@ def _analyze_single_repository(db: Session, job: AnalysisJob, repository: Reposi
     job_dir.mkdir(parents=True, exist_ok=True)
 
     if not repository.clone_url:
-        return analyze_metadata_only(repository.full_name, repository.description, repository.language)
+        return _augment_with_github_metadata(
+            db,
+            repository,
+            analyze_metadata_only(repository.full_name, repository.description, repository.language),
+            settings.github_metadata_max_items,
+        )
 
     clone_url = _clone_url_for_repository(db, repository)
     args = {}
@@ -121,12 +127,55 @@ def _analyze_single_repository(db: Session, job: AnalysisJob, repository: Reposi
     try:
         Repo.clone_from(clone_url, repo_path, **args)
         result = analyze_repository(repo_path, repository.full_name, repository.description)
+        result = _augment_with_github_metadata(
+            db,
+            repository,
+            result,
+            settings.github_metadata_max_items,
+        )
         return run_repository_agents(repo_path, result, settings)
     except Exception:
-        return analyze_metadata_only(repository.full_name, repository.description, repository.language)
+        return _augment_with_github_metadata(
+            db,
+            repository,
+            analyze_metadata_only(repository.full_name, repository.description, repository.language),
+            settings.github_metadata_max_items,
+        )
     finally:
         if not settings.keep_clones:
             shutil.rmtree(job_dir, ignore_errors=True)
+
+
+def _augment_with_github_metadata(
+    db: Session,
+    repository: Repository,
+    result,
+    max_items: int,
+):
+    evidence = extract_github_repository_evidence(db, repository, max_items=max_items)
+    if not evidence:
+        return result
+    result.evidence.extend(evidence)
+    result.timeline.extend(_github_timeline_events(evidence))
+    return result
+
+
+def _github_timeline_events(evidence) -> list[dict]:
+    events = []
+    for item in evidence:
+        if not item.occurred_at:
+            continue
+        period = item.occurred_at.strftime("%Y-%m")
+        events.append(
+            {
+                "title": item.title,
+                "summary": item.summary,
+                "period": period,
+                "technologies": [],
+                "evidence_local_ids": [item.local_id],
+            }
+        )
+    return events[:30]
 
 
 def _persist_evidence(db: Session, job: AnalysisJob, repository: Repository, result) -> dict[str, str]:
@@ -266,6 +315,9 @@ def _clone_url_for_repository(db: Session, repository: Repository) -> str | None
 
 
 def _evidence_url(repository: Repository, candidate) -> str | None:
+    metadata_url = candidate.metadata.get("html_url") if getattr(candidate, "metadata", None) else None
+    if metadata_url:
+        return metadata_url
     if not repository.html_url:
         return None
     if candidate.commit_sha:

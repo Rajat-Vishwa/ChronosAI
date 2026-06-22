@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     analysis_root: Path = Field(default=Path("./var/analysis"), alias="CHRONOS_ANALYSIS_ROOT")
     keep_clones: bool = Field(default=False, alias="CHRONOS_KEEP_CLONES")
     git_clone_depth: int = Field(default=100, alias="CHRONOS_GIT_CLONE_DEPTH")
+    github_metadata_max_items: int = Field(default=30, alias="CHRONOS_GITHUB_METADATA_MAX_ITEMS")
     llm_provider: str = Field(default="openai", alias="CHRONOS_LLM_PROVIDER")
     agent_analysis_enabled: bool = Field(default=True, alias="CHRONOS_AGENT_ANALYSIS_ENABLED")
     agent_max_files: int = Field(default=80, alias="CHRONOS_AGENT_MAX_FILES")
