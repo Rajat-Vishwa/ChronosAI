@@ -54,6 +54,7 @@ def run_analysis_job(job_id: str) -> None:
                 message=f"Analyzing {repository.full_name}",
             )
             result = _analyze_single_repository(db, job, repository)
+            _append_agent_job_traces(db, job, repository, result)
             evidence_map = _persist_evidence(db, job, repository, result)
             agent_output_payloads.extend(_agent_generated_outputs(result, evidence_map, repository.full_name))
             project_payload = build_project_summary(result, evidence_map)
@@ -171,38 +172,82 @@ def _agent_generated_outputs(result, evidence_map: dict[str, str], repository_na
         content = output_payload.get(output_type)
         if not content:
             continue
-        evidence_ids = _map_agent_output_evidence(content, evidence_map)
+        rewritten_content, evidence_ids = _rewrite_agent_output_evidence(content, evidence_map)
         if not evidence_ids:
             continue
         generated.append(
             {
                 "type": f"agent_{output_type}",
                 "title": f"{title}: {repository_name}",
-                "content": content,
+                "content": rewritten_content,
                 "evidence_ids": evidence_ids,
             }
         )
     return generated
 
 
-def _map_agent_output_evidence(content, evidence_map: dict[str, str]) -> list[str]:
-    local_ids: list[str] = []
+def _append_agent_job_traces(db: Session, job: AnalysisJob, repository: Repository, result) -> None:
+    if not getattr(result, "agent_traces", None):
+        return
 
-    def walk(value) -> None:
+    trace = list(job.trace or [])
+    for agent_trace in result.agent_traces:
+        trace.append(
+            {
+                "at": agent_trace.get("finished_at") or _now().isoformat(),
+                "status": job.status,
+                "progress": job.progress,
+                "message": _agent_trace_message(repository, agent_trace),
+                "repository": repository.full_name,
+                **agent_trace,
+            }
+        )
+    job.trace = trace[-200:]
+    job.updated_at = _now()
+    db.add(job)
+    db.commit()
+
+
+def _agent_trace_message(repository: Repository, agent_trace: dict) -> str:
+    label = agent_trace.get("label") or agent_trace.get("agent") or "Agent"
+    status = agent_trace.get("status", "completed")
+    accepted = agent_trace.get("accepted", {})
+    accepted_total = sum(int(value or 0) for value in accepted.values())
+    rejected = agent_trace.get("rejected", {})
+    rejected_total = sum(int(value or 0) for value in rejected.values())
+    suffix = f"{accepted_total} accepted"
+    if rejected_total:
+        suffix += f", {rejected_total} rejected"
+    return f"{label} {status} for {repository.full_name}: {suffix}"
+
+
+def _rewrite_agent_output_evidence(content, evidence_map: dict[str, str]) -> tuple[object, list[str]]:
+    mapped_ids: list[str] = []
+
+    def walk(value):
         if isinstance(value, dict):
+            rewritten = {}
             for key, nested in value.items():
                 if key in {"evidence_local_ids", "evidence_ids"} and isinstance(nested, list):
-                    local_ids.extend(str(item) for item in nested)
+                    ids = _map_local_evidence_ids(nested, evidence_map)
+                    rewritten["evidence_ids"] = ids
+                    for evidence_id in ids:
+                        if evidence_id not in mapped_ids:
+                            mapped_ids.append(evidence_id)
                 else:
-                    walk(nested)
+                    rewritten[key] = walk(nested)
+            return rewritten
         elif isinstance(value, list):
-            for item in value:
-                walk(item)
+            return [walk(item) for item in value]
+        return value
 
-    walk(content)
+    return walk(content), mapped_ids
+
+
+def _map_local_evidence_ids(local_ids: list, evidence_map: dict[str, str]) -> list[str]:
     mapped = []
     for local_id in local_ids:
-        evidence_id = evidence_map.get(local_id)
+        evidence_id = evidence_map.get(str(local_id))
         if evidence_id and evidence_id not in mapped:
             mapped.append(evidence_id)
     return mapped

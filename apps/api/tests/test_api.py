@@ -11,6 +11,16 @@ def test_health_endpoint() -> None:
     assert response.json()["ok"] is True
 
 
+def test_analysis_agents_endpoint_lists_prompts() -> None:
+    with TestClient(app) as client:
+        response = client.get("/analysis/agents")
+
+    assert response.status_code == 200
+    agents = response.json()
+    assert {agent["name"] for agent in agents} >= {"repository_agent", "output_writer_agent"}
+    assert all(agent["prompt"] for agent in agents)
+
+
 def test_repos_seed_demo_user() -> None:
     with TestClient(app) as client:
         response = client.get("/repos")

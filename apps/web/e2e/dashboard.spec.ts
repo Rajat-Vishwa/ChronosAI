@@ -34,8 +34,22 @@ test("renders Chronos dashboard", async ({ page }) => {
       ]
     });
   });
+  await page.route(/.*\/analysis\/agents.*/, async (route) => {
+    await route.fulfill({
+      json: [
+        {
+          name: "repository_agent",
+          label: "Repository Agent",
+          tier: "heavy",
+          prompt_file: "repository_agent.md",
+          prompt: "Return JSON only."
+        }
+      ]
+    });
+  });
   await page.goto("/");
   await expect(page.getByText("Chronos AI")).toBeVisible();
   await expect(page.getByText("Evidence Career Memory")).toBeVisible();
   await expect(page.getByText("demo/backend-api")).toBeVisible();
+  await expect(page.getByText("Repository Agent")).toBeVisible();
 });

@@ -24,7 +24,7 @@ import {
   Search,
   Sparkles
 } from "lucide-react";
-import { api, CareerProfile, Evidence, Repository } from "@/lib/api";
+import { AgentCatalogItem, AnalysisJob, api, CareerProfile, Evidence, Repository } from "@/lib/api";
 import { formatPercent, shortEvidence } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Panel, PanelBody, PanelHeader } from "@/components/ui/panel";
@@ -44,6 +44,7 @@ export function ChronosDashboard() {
 
   const reposQuery = useQuery({ queryKey: ["repos"], queryFn: api.repos });
   const profileQuery = useQuery({ queryKey: ["profile"], queryFn: api.profile });
+  const agentsQuery = useQuery({ queryKey: ["agents"], queryFn: api.agents });
   const jobQuery = useQuery({
     queryKey: ["job", jobId],
     queryFn: () => api.job(jobId as string),
@@ -66,7 +67,7 @@ export function ChronosDashboard() {
     mutationFn: api.connectGitHubToken,
     onSuccess: (result) => {
       setGithubToken("");
-      setConnectionMessage(`Connected ${result.login} · ${result.repository_count} repositories`);
+      setConnectionMessage(`Connected ${result.login} - ${result.repository_count} repositories`);
       queryClient.invalidateQueries({ queryKey: ["repos"] });
       queryClient.invalidateQueries({ queryKey: ["profile"] });
     },
@@ -110,6 +111,7 @@ export function ChronosDashboard() {
             starting={startJob.isPending}
           />
           <JobProgress job={job} />
+          <AgentSystemPanel agents={agentsQuery.data ?? []} loading={agentsQuery.isLoading} />
         </aside>
 
         <section className="space-y-4">
@@ -284,7 +286,8 @@ function RepoSelector({
   );
 }
 
-function JobProgress({ job }: { job?: { status: string; progress: number; message: string; trace: Array<{ message: string }> } }) {
+function JobProgress({ job }: { job?: AnalysisJob }) {
+  const trace = (job?.trace ?? []).slice(-7);
   return (
     <Panel>
       <PanelHeader className="flex items-center justify-between">
@@ -296,17 +299,73 @@ function JobProgress({ job }: { job?: { status: string; progress: number; messag
         <div className="mt-3 h-2 overflow-hidden rounded-full bg-chronos-panel2">
           <div className="h-full bg-chronos-blue transition-all" style={{ width: `${Math.round((job?.progress ?? 0) * 100)}%` }} />
         </div>
-        <div className="mt-3 text-xs text-chronos-muted">{job?.status ?? "Idle"} · {formatPercent(job?.progress ?? 0)}</div>
+        <div className="mt-3 text-xs text-chronos-muted">{job?.status ?? "Idle"} - {formatPercent(job?.progress ?? 0)}</div>
         <div className="mt-3 space-y-2">
-          {(job?.trace ?? []).slice(-3).map((item, index) => (
-            <div key={`${item.message}-${index}`} className="rounded-chronos bg-chronos-panel2 px-3 py-2 text-xs text-chronos-muted">
-              {item.message}
+          {trace.map((item, index) => (
+            <div key={`${item.message}-${item.at}-${index}`} className="rounded-chronos bg-chronos-panel2 px-3 py-2 text-xs text-chronos-muted">
+              {item.type === "agent" ? (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-chronos-text">{item.label ?? item.agent}</span>
+                    <span className="rounded-chronos bg-[#0d1623] px-1.5 py-0.5 text-[10px] uppercase text-chronos-blue">{item.tier}</span>
+                  </div>
+                  <div>{agentTraceSummary(item)}</div>
+                </div>
+              ) : (
+                item.message
+              )}
             </div>
           ))}
         </div>
       </PanelBody>
     </Panel>
   );
+}
+
+function AgentSystemPanel({ agents, loading }: { agents: AgentCatalogItem[]; loading: boolean }) {
+  return (
+    <Panel>
+      <PanelHeader className="flex items-center justify-between">
+        <div className="text-sm font-semibold">Agent System</div>
+        <Bot className="h-4 w-4 text-chronos-blue" />
+      </PanelHeader>
+      <PanelBody className="space-y-2">
+        {loading ? <SkeletonRows /> : null}
+        <div className="max-h-[360px] space-y-2 overflow-auto pr-1">
+          {agents.map((agent) => (
+            <details key={agent.name} className="rounded-chronos border border-chronos-line bg-chronos-panel2 px-3 py-2">
+              <summary className="cursor-pointer list-none">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-medium text-chronos-text">{agent.label}</div>
+                    <div className="truncate text-[11px] text-chronos-muted">{agent.prompt_file}</div>
+                  </div>
+                  <span className="rounded-chronos bg-[#0d1623] px-1.5 py-0.5 text-[10px] uppercase text-chronos-blue">{agent.tier}</span>
+                </div>
+              </summary>
+              {agent.prompt ? (
+                <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap border-t border-chronos-line pt-2 text-[11px] leading-5 text-chronos-muted">
+                  {agent.prompt}
+                </pre>
+              ) : null}
+            </details>
+          ))}
+        </div>
+      </PanelBody>
+    </Panel>
+  );
+}
+
+function agentTraceSummary(item: AnalysisJob["trace"][number]) {
+  const accepted = recordTotal(item.accepted);
+  const rejected = recordTotal(item.rejected);
+  const duration = typeof item.duration_ms === "number" ? ` in ${(item.duration_ms / 1000).toFixed(1)}s` : "";
+  const rejectedText = rejected ? `, ${rejected} rejected` : "";
+  return `${item.status}${duration}: ${accepted} accepted${rejectedText}`;
+}
+
+function recordTotal(record?: Record<string, number>) {
+  return Object.values(record ?? {}).reduce((total, value) => total + Number(value ?? 0), 0);
 }
 
 function Scorecard({ profile }: { profile?: CareerProfile }) {

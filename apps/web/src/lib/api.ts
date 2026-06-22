@@ -91,17 +91,46 @@ export type AnalysisJob = {
   progress: number;
   message: string;
   repository_ids: number[];
-  trace: Array<{ at: string; status: string; message: string; progress: number }>;
+  trace: AnalysisTrace[];
   error: string | null;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
 };
 
+export type AnalysisTrace = {
+  at: string;
+  type?: "agent" | string;
+  status: string;
+  message: string;
+  progress: number;
+  repository?: string;
+  agent?: string;
+  label?: string;
+  tier?: "light" | "heavy" | string;
+  provider?: string;
+  duration_ms?: number;
+  input_evidence_count?: number;
+  input_file_count?: number;
+  cited_evidence_local_ids?: string[];
+  accepted?: Record<string, number>;
+  rejected?: Record<string, number>;
+  summary?: string | null;
+  error?: string | null;
+};
+
 export type GitHubTokenConnectResult = {
   user_id: number;
   login: string;
   repository_count: number;
+};
+
+export type AgentCatalogItem = {
+  name: string;
+  label: string;
+  tier: "light" | "heavy" | string;
+  prompt_file: string;
+  prompt: string | null;
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -123,6 +152,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   repos: () => request<Repository[]>("/repos"),
   profile: () => request<CareerProfile>("/career/profile"),
+  agents: () => request<AgentCatalogItem[]>("/analysis/agents"),
   startJob: (repositoryIds: number[]) =>
     request<AnalysisJob>("/analysis/jobs", {
       method: "POST",

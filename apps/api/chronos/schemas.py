@@ -50,6 +50,14 @@ class AnalysisJobOut(BaseModel):
     finished_at: datetime | None
 
 
+class AgentCatalogOut(BaseModel):
+    name: str
+    label: str
+    tier: str
+    prompt_file: str
+    prompt: str | None
+
+
 class EvidenceOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

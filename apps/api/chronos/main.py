@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
+from chronos.analysis.agent_runner import get_agent_catalog
 from chronos.analysis.jobs import run_analysis_job
 from chronos.analysis.llm import get_llm_provider
 from chronos.config import Settings, get_settings
@@ -27,6 +28,7 @@ from chronos.models import (
 from chronos.schemas import (
     AnalysisJobCreate,
     AnalysisJobOut,
+    AgentCatalogOut,
     CareerProfileOut,
     ChatIn,
     ChatOut,
@@ -181,6 +183,11 @@ def get_analysis_job(
     if not job or job.user_id != user.id:
         raise HTTPException(status_code=404, detail="Analysis job not found")
     return job
+
+
+@app.get("/analysis/agents", response_model=list[AgentCatalogOut])
+def analysis_agents() -> list[dict]:
+    return get_agent_catalog(include_prompts=True)
 
 
 @app.get("/career/profile", response_model=CareerProfileOut)
