@@ -31,8 +31,8 @@ def test_repos_seed_demo_user() -> None:
 
 
 def test_github_token_connect_sets_local_account(monkeypatch) -> None:
-    def fake_sync_github_account(db, token, scopes):
-        user = User(name="Local Dev", email="dev@example.com")
+    def fake_sync_github_account(db, token, scopes, user=None):
+        user = user or User(name="Local Dev", email="dev@example.com")
         db.add(user)
         db.flush()
         db.add(
@@ -72,7 +72,31 @@ def test_github_token_connect_sets_local_account(monkeypatch) -> None:
     assert response.status_code == 200
     assert response.json()["login"] == "local-dev"
     assert response.json()["repository_count"] == 1
+    assert response.json()["account_count"] == 1
     assert "chronos_user_id" in response.cookies
+
+
+def test_github_accounts_endpoint_lists_connected_accounts(db_session) -> None:
+    user = User(name="Local Dev")
+    db_session.add(user)
+    db_session.flush()
+    db_session.add(
+        GitHubAccount(
+            user_id=user.id,
+            github_id="123",
+            login="local-dev",
+            access_token="github_pat_secret",
+            scopes="pat",
+        )
+    )
+    db_session.commit()
+
+    with TestClient(app) as client:
+        client.cookies.set("chronos_user_id", str(user.id))
+        response = client.get("/github/accounts")
+
+    assert response.status_code == 200
+    assert response.json()[0]["login"] == "local-dev"
 
 
 def test_chat_endpoint_uses_career_memory_service(monkeypatch) -> None:

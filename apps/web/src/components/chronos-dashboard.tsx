@@ -24,7 +24,7 @@ import {
   Search,
   Sparkles
 } from "lucide-react";
-import { AgentCatalogItem, AnalysisJob, api, CareerProfile, Evidence, Repository } from "@/lib/api";
+import { AgentCatalogItem, AnalysisJob, api, CareerProfile, Evidence, GitHubAccount, Repository } from "@/lib/api";
 import { formatPercent, shortEvidence } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Panel, PanelBody, PanelHeader } from "@/components/ui/panel";
@@ -43,6 +43,7 @@ export function ChronosDashboard() {
   const [connectionMessage, setConnectionMessage] = useState("");
 
   const reposQuery = useQuery({ queryKey: ["repos"], queryFn: api.repos });
+  const accountsQuery = useQuery({ queryKey: ["accounts"], queryFn: api.accounts });
   const profileQuery = useQuery({ queryKey: ["profile"], queryFn: api.profile });
   const agentsQuery = useQuery({ queryKey: ["agents"], queryFn: api.agents });
   const jobQuery = useQuery({
@@ -67,9 +68,12 @@ export function ChronosDashboard() {
     mutationFn: api.connectGitHubToken,
     onSuccess: (result) => {
       setGithubToken("");
-      setConnectionMessage(`Connected ${result.login} - ${result.repository_count} repositories`);
+      setConnectionMessage(
+        `Connected ${result.login} - ${result.repository_count} repositories across ${result.account_count} account${result.account_count === 1 ? "" : "s"}`
+      );
       queryClient.invalidateQueries({ queryKey: ["repos"] });
       queryClient.invalidateQueries({ queryKey: ["profile"] });
+      queryClient.invalidateQueries({ queryKey: ["accounts"] });
     },
     onError: () => setConnectionMessage("Token could not be validated")
   });
@@ -96,6 +100,7 @@ export function ChronosDashboard() {
             setToken={setGithubToken}
             loading={connectToken.isPending}
             message={connectionMessage}
+            accounts={accountsQuery.data ?? []}
             onConnect={() => connectToken.mutate(githubToken)}
           />
           <RepoSelector
@@ -190,12 +195,14 @@ function GitHubTokenPanel({
   setToken,
   loading,
   message,
+  accounts,
   onConnect
 }: {
   token: string;
   setToken: (value: string) => void;
   loading: boolean;
   message: string;
+  accounts: GitHubAccount[];
   onConnect: () => void;
 }) {
   return (
@@ -214,8 +221,18 @@ function GitHubTokenPanel({
         />
         <Button className="w-full" variant="primary" onClick={onConnect} disabled={loading || token.trim().length < 20}>
           {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
-          Connect Token
+          Add Account
         </Button>
+        {accounts.length ? (
+          <div className="space-y-1">
+            {accounts.map((account) => (
+              <div key={account.id} className="flex items-center justify-between rounded-chronos bg-chronos-panel2 px-3 py-2 text-xs">
+                <span className="truncate text-chronos-text">@{account.login}</span>
+                <span className="text-chronos-muted">{account.scopes ?? "pat"}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
         {message ? <div className="rounded-chronos bg-chronos-panel2 px-3 py-2 text-xs text-chronos-muted">{message}</div> : null}
       </PanelBody>
     </Panel>
@@ -268,9 +285,18 @@ function RepoSelector({
                       {repo.description ?? repo.language ?? "Repository ready for analysis"}
                     </span>
                     <span className="mt-2 flex gap-2 text-[11px] text-chronos-muted">
+                      {repo.account_login ? <span>@{repo.account_login}</span> : null}
                       <span>{repo.language ?? "Mixed"}</span>
                       {repo.private ? <span>Private</span> : <span>Public</span>}
+                      <span className={repo.analysis_status === "stale" || repo.analysis_status === "new" ? "text-chronos-amber" : "text-chronos-teal"}>
+                        {repo.analysis_status}
+                      </span>
                     </span>
+                    {repo.last_analyzed_at ? (
+                      <span className="mt-1 block text-[11px] text-chronos-muted">
+                        analyzed {new Date(repo.last_analyzed_at).toLocaleDateString()}
+                      </span>
+                    ) : null}
                   </span>
                 </div>
               </button>
@@ -300,6 +326,18 @@ function JobProgress({ job }: { job?: AnalysisJob }) {
           <div className="h-full bg-chronos-blue transition-all" style={{ width: `${Math.round((job?.progress ?? 0) * 100)}%` }} />
         </div>
         <div className="mt-3 text-xs text-chronos-muted">{job?.status ?? "Idle"} - {formatPercent(job?.progress ?? 0)}</div>
+        {job?.repository_status ? (
+          <div className="mt-3 space-y-1">
+            {Object.values(job.repository_status).slice(-5).map((item) => (
+              <div key={`${item.repository_id}-${item.updated_at}`} className="flex items-center justify-between rounded-chronos bg-chronos-panel2 px-3 py-2 text-xs">
+                <span className="truncate text-chronos-muted">{item.full_name ?? item.repository_id}</span>
+                <span className={item.status === "completed" || item.status === "reused" ? "text-chronos-teal" : "text-chronos-amber"}>
+                  {item.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : null}
         <div className="mt-3 space-y-2">
           {trace.map((item, index) => (
             <div key={`${item.message}-${item.at}-${index}`} className="rounded-chronos bg-chronos-panel2 px-3 py-2 text-xs text-chronos-muted">

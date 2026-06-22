@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 from datetime import UTC, datetime
+from threading import Thread
 from urllib.parse import quote
 
 from git import Repo
@@ -19,6 +20,7 @@ from chronos.analysis.github_metadata import extract_github_repository_evidence
 from chronos.analysis.synthesis import run_career_synthesis
 from chronos.config import get_settings
 from chronos.db import SessionLocal
+from chronos.github import repository_fingerprint
 from chronos.memory_index import build_evidence_memory_index
 from chronos.models import (
     AnalysisJob,
@@ -30,6 +32,24 @@ from chronos.models import (
     Skill,
     TimelineEvent,
 )
+
+
+def resume_interrupted_jobs() -> int:
+    db = SessionLocal()
+    try:
+        job_ids = [
+            job.id
+            for job in db.query(AnalysisJob)
+            .filter(AnalysisJob.status.in_(["queued", "running"]))
+            .order_by(AnalysisJob.created_at)
+            .all()
+        ]
+    finally:
+        db.close()
+
+    for job_id in job_ids:
+        Thread(target=run_analysis_job, args=(job_id,), daemon=True).start()
+    return len(job_ids)
 
 
 def run_analysis_job(job_id: str) -> None:
@@ -51,12 +71,48 @@ def run_analysis_job(job_id: str) -> None:
 
         for index, repository in enumerate(repositories):
             base_progress = index / max(len(repositories), 1)
+            fingerprint = _repository_fingerprint(repository)
+            existing_project = _latest_project(db, job.user_id, repository)
+            if _can_reuse_repository_analysis(job, repository, fingerprint, existing_project):
+                _update_repository_job_status(
+                    db,
+                    job,
+                    repository,
+                    status="reused",
+                    fingerprint=fingerprint,
+                    message=f"Reused existing analysis for {repository.full_name}",
+                )
+                if existing_project:
+                    project_payload = _project_payload(existing_project)
+                    project_payloads.append(project_payload)
+                    skill_payloads.extend(_existing_skill_payloads(db, job.user_id, existing_project.id))
+                    evidence_payloads.extend(_existing_evidence_payloads(db, repository))
+                _update_job(
+                    db,
+                    job,
+                    progress=0.08 + ((index + 1) / max(len(repositories), 1)) * 0.7,
+                    message=f"Reused existing analysis for {repository.full_name}",
+                )
+                continue
+
             _update_job(
                 db,
                 job,
                 progress=0.08 + base_progress * 0.7,
                 message=f"Analyzing {repository.full_name}",
             )
+            _update_repository_job_status(
+                db,
+                job,
+                repository,
+                status="running",
+                fingerprint=fingerprint,
+                message=f"Analyzing {repository.full_name}",
+            )
+            repository.analysis_status = "analyzing"
+            repository.last_analysis_error = None
+            db.add(repository)
+            db.commit()
             result = _analyze_single_repository(db, job, repository)
             _append_agent_job_traces(db, job, repository, result)
             evidence_map = _persist_evidence(db, job, repository, result)
@@ -82,6 +138,7 @@ def run_analysis_job(job_id: str) -> None:
                 db.add(Skill(user_id=job.user_id, **skill_payload))
                 skill_payloads.append(skill_payload)
             db.commit()
+            _mark_repository_analyzed(db, job, repository, fingerprint, project.id, len(evidence_map))
 
         _update_job(db, job, progress=0.84, message="Synthesizing cross-repository career memory")
         synthesis_outputs, synthesis_trace = run_career_synthesis(
@@ -254,6 +311,15 @@ def _synthesis_evidence_payloads(result, evidence_map: dict[str, str], repositor
                 "url": _evidence_url(repository, candidate),
                 "snippet": (candidate.snippet or "")[:1200],
                 "occurred_at": candidate.occurred_at.isoformat() if candidate.occurred_at else None,
+                "memory_terms": build_evidence_memory_index(
+                    kind=candidate.kind,
+                    title=candidate.title,
+                    summary=candidate.summary,
+                    file_path=candidate.file_path,
+                    commit_sha=candidate.commit_sha,
+                    snippet=candidate.snippet,
+                    metadata=candidate.metadata,
+                ).terms[:25],
             }
         )
     return payloads
@@ -380,13 +446,180 @@ def _map_local_evidence_ids(local_ids: list, evidence_map: dict[str, str]) -> li
     return mapped
 
 
+def _repository_fingerprint(repository: Repository) -> str:
+    return repository_fingerprint(
+        repository.github_id,
+        repository.full_name,
+        repository.default_branch,
+        repository.pushed_at,
+    )
+
+
+def _can_reuse_repository_analysis(
+    job: AnalysisJob,
+    repository: Repository,
+    fingerprint: str,
+    existing_project: ProjectSummary | None,
+) -> bool:
+    if not existing_project:
+        return False
+    state = (job.repository_status or {}).get(str(repository.id), {})
+    if state.get("status") == "completed" and state.get("fingerprint") == fingerprint:
+        return True
+    if existing_project.job_id == job.id and state.get("fingerprint") == fingerprint:
+        return True
+    return repository.analysis_status == "analyzed" and repository.analysis_fingerprint == fingerprint
+
+
+def _latest_project(db: Session, user_id: int, repository: Repository) -> ProjectSummary | None:
+    return (
+        db.query(ProjectSummary)
+        .filter(ProjectSummary.user_id == user_id, ProjectSummary.repository_id == repository.id)
+        .order_by(ProjectSummary.created_at.desc())
+        .first()
+    )
+
+
+def _project_payload(project: ProjectSummary) -> dict:
+    return {
+        "id": project.id,
+        "title": project.title,
+        "description": project.description,
+        "architecture": project.architecture,
+        "contribution": project.contribution,
+        "tech_stack": project.tech_stack,
+        "achievements": project.achievements,
+        "evidence_ids": project.evidence_ids,
+    }
+
+
+def _existing_skill_payloads(db: Session, user_id: int, project_id: str) -> list[dict]:
+    payloads = []
+    for skill in db.query(Skill).filter(Skill.user_id == user_id).all():
+        if project_id not in (skill.project_ids or []):
+            continue
+        payloads.append(
+            {
+                "name": skill.name,
+                "category": skill.category,
+                "level": skill.level,
+                "confidence": skill.confidence,
+                "evidence_ids": skill.evidence_ids,
+                "project_ids": skill.project_ids,
+            }
+        )
+    return payloads
+
+
+def _existing_evidence_payloads(db: Session, repository: Repository) -> list[dict]:
+    items = (
+        db.query(EvidenceItem)
+        .filter(EvidenceItem.repository_id == repository.id)
+        .order_by(EvidenceItem.occurred_at.desc().nullslast(), EvidenceItem.created_at.desc())
+        .limit(80)
+        .all()
+    )
+    return [
+        {
+            "id": item.id,
+            "repository": repository.full_name,
+            "kind": item.kind,
+            "title": item.title,
+            "summary": item.summary,
+            "file_path": item.file_path,
+            "commit_sha": item.commit_sha,
+            "url": item.url,
+            "snippet": (item.snippet or "")[:1200],
+            "occurred_at": item.occurred_at.isoformat() if item.occurred_at else None,
+            "memory_terms": (item.memory_terms or [])[:25],
+        }
+        for item in items
+    ]
+
+
+def _update_repository_job_status(
+    db: Session,
+    job: AnalysisJob,
+    repository: Repository,
+    *,
+    status: str,
+    fingerprint: str,
+    message: str,
+    project_id: str | None = None,
+    evidence_count: int | None = None,
+    error: str | None = None,
+) -> None:
+    status_map = dict(job.repository_status or {})
+    previous = status_map.get(str(repository.id), {})
+    status_map[str(repository.id)] = {
+        **previous,
+        "repository_id": repository.id,
+        "full_name": repository.full_name,
+        "status": status,
+        "fingerprint": fingerprint,
+        "project_id": project_id or previous.get("project_id"),
+        "evidence_count": evidence_count if evidence_count is not None else previous.get("evidence_count"),
+        "error": error,
+        "updated_at": _now().isoformat(),
+    }
+    job.repository_status = status_map
+    job.updated_at = _now()
+    db.add(job)
+    db.commit()
+    _append_job_trace(
+        db,
+        job,
+        {
+            "type": "repository",
+            "status": status,
+            "label": repository.full_name,
+            "accepted": {"repositories": 1 if status in {"completed", "reused"} else 0},
+            "rejected": {"repositories": 1 if status == "failed" else 0},
+            "finished_at": _now().isoformat(),
+            "summary": message,
+        },
+        repository.full_name,
+    )
+
+
+def _mark_repository_analyzed(
+    db: Session,
+    job: AnalysisJob,
+    repository: Repository,
+    fingerprint: str,
+    project_id: str,
+    evidence_count: int,
+) -> None:
+    repository.analysis_status = "analyzed"
+    repository.analysis_fingerprint = fingerprint
+    repository.last_analyzed_at = _now()
+    repository.last_analysis_job_id = job.id
+    repository.last_analysis_error = None
+    db.add(repository)
+    db.commit()
+    _update_repository_job_status(
+        db,
+        job,
+        repository,
+        status="completed",
+        fingerprint=fingerprint,
+        message=f"Completed analysis for {repository.full_name}",
+        project_id=project_id,
+        evidence_count=evidence_count,
+    )
+
+
 def _clone_url_for_repository(db: Session, repository: Repository) -> str | None:
     if not repository.clone_url:
         return None
     if not repository.private:
         return repository.clone_url
 
-    account = db.query(GitHubAccount).filter(GitHubAccount.user_id == repository.user_id).first()
+    account = None
+    if repository.github_account_id:
+        account = db.get(GitHubAccount, repository.github_account_id)
+    if not account:
+        account = db.query(GitHubAccount).filter(GitHubAccount.user_id == repository.user_id).first()
     if not account or not account.access_token:
         return repository.clone_url
 

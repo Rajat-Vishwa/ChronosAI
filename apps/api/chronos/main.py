@@ -9,7 +9,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
 from chronos.analysis.agent_runner import get_agent_catalog
-from chronos.analysis.jobs import run_analysis_job
+from chronos.analysis.jobs import resume_interrupted_jobs, run_analysis_job
 from chronos.career_memory import answer_career_question, generate_career_output
 from chronos.config import Settings, get_settings
 from chronos.db import get_db, init_db
@@ -34,6 +34,7 @@ from chronos.schemas import (
     ChatIn,
     ChatOut,
     GeneratedOutputOut,
+    GitHubAccountOut,
     GitHubTokenIn,
     GitHubTokenOut,
     ProjectSummaryOut,
@@ -49,6 +50,7 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    resume_interrupted_jobs()
     yield
 
 
@@ -91,6 +93,15 @@ def get_or_create_user(
     return user
 
 
+def _user_from_cookie_or_default(request: Request, db: Session) -> User | None:
+    cookie = request.cookies.get("chronos_user_id")
+    if cookie and cookie.isdigit():
+        user = db.get(User, int(cookie))
+        if user:
+            return user
+    return db.query(User).order_by(User.id).first()
+
+
 @app.get("/health")
 def health() -> dict:
     return {"ok": True, "app": settings.app_name}
@@ -131,18 +142,34 @@ async def github_callback(
 @app.post("/auth/github/token", response_model=GitHubTokenOut)
 def github_token_connect(
     payload: GitHubTokenIn,
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
 ) -> dict:
-    user = sync_github_account(db, payload.token, "pat")
+    existing_user = _user_from_cookie_or_default(request, db)
+    user = sync_github_account(db, payload.token, "pat", user=existing_user)
     repositories = sync_repositories(db, user)
     response.set_cookie("chronos_user_id", str(user.id), httponly=True, samesite="lax")
-    account = db.query(GitHubAccount).filter(GitHubAccount.user_id == user.id).first()
+    account = (
+        db.query(GitHubAccount)
+        .filter(GitHubAccount.user_id == user.id)
+        .order_by(GitHubAccount.updated_at.desc())
+        .first()
+    )
     return {
         "user_id": user.id,
         "login": account.login if account else user.name,
         "repository_count": len(repositories),
+        "account_count": db.query(GitHubAccount).filter(GitHubAccount.user_id == user.id).count(),
     }
+
+
+@app.get("/github/accounts", response_model=list[GitHubAccountOut])
+def github_accounts(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_or_create_user),
+) -> list[GitHubAccount]:
+    return db.query(GitHubAccount).filter(GitHubAccount.user_id == user.id).order_by(GitHubAccount.id).all()
 
 
 @app.get("/repos", response_model=list[RepositoryOut])

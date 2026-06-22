@@ -50,9 +50,13 @@ class Repository(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    github_account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("github_accounts.id"), nullable=True, index=True
+    )
     github_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(255))
     full_name: Mapped[str] = mapped_column(String(512), index=True)
+    account_login: Mapped[str | None] = mapped_column(String(255), nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     private: Mapped[bool] = mapped_column(Boolean, default=False)
     fork: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -63,6 +67,11 @@ class Repository(Base):
     stars: Mapped[int] = mapped_column(Integer, default=0)
     pushed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     selected: Mapped[bool] = mapped_column(Boolean, default=True)
+    analysis_status: Mapped[str] = mapped_column(String(32), default="new")
+    analysis_fingerprint: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_analyzed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_analysis_job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    last_analysis_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc, onupdate=now_utc)
 
@@ -78,6 +87,7 @@ class AnalysisJob(Base):
     progress: Mapped[float] = mapped_column(Float, default=0.0)
     message: Mapped[str] = mapped_column(String(512), default="Queued")
     repository_ids: Mapped[list[int]] = mapped_column(JSON, default=list)
+    repository_status: Mapped[dict] = mapped_column(JSON, default=dict)
     trace: Mapped[list[dict]] = mapped_column(JSON, default=list)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc)

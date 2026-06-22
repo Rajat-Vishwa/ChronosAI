@@ -1,22 +1,25 @@
-from chronos.analysis.jobs import _clone_url_for_repository, _rewrite_agent_output_evidence
-from chronos.models import GitHubAccount, Repository, User
+from chronos.analysis.jobs import _clone_url_for_repository, _rewrite_agent_output_evidence, run_analysis_job
+from chronos.config import Settings
+from chronos.github import repository_fingerprint
+from chronos.models import AnalysisJob, GitHubAccount, ProjectSummary, Repository, User
 
 
 def test_private_clone_url_uses_stored_pat(db_session) -> None:
     user = User(name="Local Dev")
     db_session.add(user)
     db_session.flush()
-    db_session.add(
-        GitHubAccount(
-            user_id=user.id,
-            github_id="123",
-            login="local-dev",
-            access_token="github_pat_secret",
-            scopes="pat",
-        )
+    account = GitHubAccount(
+        user_id=user.id,
+        github_id="123",
+        login="local-dev",
+        access_token="github_pat_secret",
+        scopes="pat",
     )
+    db_session.add(account)
+    db_session.flush()
     repo = Repository(
         user_id=user.id,
+        github_account_id=account.id,
         github_id="456",
         name="private-api",
         full_name="local-dev/private-api",
@@ -30,6 +33,44 @@ def test_private_clone_url_uses_stored_pat(db_session) -> None:
     clone_url = _clone_url_for_repository(db_session, repo)
 
     assert clone_url == "https://x-access-token:github_pat_secret@github.com/local-dev/private-api.git"
+
+
+def test_private_clone_url_uses_repository_specific_account(db_session) -> None:
+    user = User(name="Local Dev")
+    db_session.add(user)
+    db_session.flush()
+    first = GitHubAccount(
+        user_id=user.id,
+        github_id="123",
+        login="first",
+        access_token="first_pat",
+        scopes="pat",
+    )
+    second = GitHubAccount(
+        user_id=user.id,
+        github_id="789",
+        login="second",
+        access_token="second_pat",
+        scopes="pat",
+    )
+    db_session.add_all([first, second])
+    db_session.flush()
+    repo = Repository(
+        user_id=user.id,
+        github_account_id=second.id,
+        github_id="456",
+        name="private-api",
+        full_name="second/private-api",
+        private=True,
+        fork=False,
+        clone_url="https://github.com/second/private-api.git",
+    )
+    db_session.add(repo)
+    db_session.commit()
+
+    clone_url = _clone_url_for_repository(db_session, repo)
+
+    assert clone_url == "https://x-access-token:second_pat@github.com/second/private-api.git"
 
 
 def test_agent_output_evidence_is_rewritten_to_database_ids() -> None:
@@ -48,3 +89,56 @@ def test_agent_output_evidence_is_rewritten_to_database_ids() -> None:
         {"text": "Evidence-backed bullet", "evidence_ids": ["db-1"]},
         {"text": "Nested story", "details": {"evidence_ids": ["db-2"]}},
     ]
+
+
+def test_run_analysis_job_reuses_completed_repository(monkeypatch, db_session) -> None:
+    user = User(name="Local Dev")
+    db_session.add(user)
+    db_session.flush()
+    repo = Repository(
+        user_id=user.id,
+        github_id="456",
+        name="private-api",
+        full_name="local-dev/private-api",
+        private=False,
+        fork=False,
+        clone_url=None,
+        default_branch="main",
+        analysis_status="analyzed",
+    )
+    fingerprint = repository_fingerprint(repo.github_id, repo.full_name, repo.default_branch, repo.pushed_at)
+    repo.analysis_fingerprint = fingerprint
+    db_session.add(repo)
+    db_session.flush()
+    project = ProjectSummary(
+        user_id=user.id,
+        repository_id=repo.id,
+        title=repo.full_name,
+        description="Existing analysis",
+        architecture="Existing architecture",
+        contribution="Existing contribution",
+        tech_stack=["Python"],
+        achievements=[],
+        evidence_ids=[],
+    )
+    db_session.add(project)
+    job = AnalysisJob(user_id=user.id, repository_ids=[repo.id])
+    db_session.add(job)
+    db_session.commit()
+
+    def fail_analysis(*args, **kwargs):
+        raise AssertionError("completed repositories should not be analyzed again")
+
+    monkeypatch.setattr("chronos.analysis.jobs._analyze_single_repository", fail_analysis)
+    monkeypatch.setattr(
+        "chronos.analysis.jobs.get_settings",
+        lambda: Settings(CHRONOS_AGENT_ANALYSIS_ENABLED=False),
+    )
+
+    run_analysis_job(job.id)
+    db_session.refresh(job)
+    db_session.refresh(repo)
+
+    assert job.status == "completed"
+    assert job.repository_status[str(repo.id)]["status"] == "reused"
+    assert repo.analysis_status == "analyzed"

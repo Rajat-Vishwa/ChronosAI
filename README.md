@@ -55,6 +55,8 @@ Recommended fine-grained token access:
 
 Chronos stores the token only in the local ignored SQLite database so it can list and clone selected private repositories during analysis.
 
+You can add more than one GitHub account by pasting another PAT. Chronos attaches each account to the same local user, syncs repositories from all connected accounts, and combines analyzed evidence into one career profile. Newly discovered repositories are marked `new`, changed repositories are marked `stale`, and the repository selector lets you include them in the next analysis run.
+
 ## Optional GitHub OAuth
 
 Create a GitHub OAuth app with callback:
@@ -131,6 +133,8 @@ If your Azure deployment is pinned to another preview version, set `AZURE_OPENAI
 ## Privacy Model
 
 Selected repositories are cloned into isolated folders under `CHRONOS_ANALYSIS_ROOT`, evidence is extracted, and raw clones are deleted after analysis unless `CHRONOS_KEEP_CLONES=true`.
+
+Analysis jobs store per-repository progress in the local database. If the API or machine stops mid-run, starting Chronos again resumes queued/running jobs and skips repositories whose current fingerprint was already analyzed.
 
 ## Tests
 

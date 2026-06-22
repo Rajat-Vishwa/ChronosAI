@@ -2,8 +2,10 @@ export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000
 
 export type Repository = {
   id: number;
+  github_account_id: number | null;
   name: string;
   full_name: string;
+  account_login: string | null;
   description: string | null;
   private: boolean;
   fork: boolean;
@@ -12,7 +14,21 @@ export type Repository = {
   language: string | null;
   stars: number;
   selected: boolean;
+  analysis_status: "new" | "stale" | "analyzing" | "analyzed" | "failed" | string;
+  analysis_fingerprint: string | null;
+  last_analyzed_at: string | null;
+  last_analysis_job_id: string | null;
+  last_analysis_error: string | null;
   pushed_at: string | null;
+};
+
+export type GitHubAccount = {
+  id: number;
+  github_id: string;
+  login: string;
+  scopes: string | null;
+  created_at: string;
+  updated_at: string;
 };
 
 export type Evidence = {
@@ -92,6 +108,16 @@ export type AnalysisJob = {
   progress: number;
   message: string;
   repository_ids: number[];
+  repository_status: Record<string, {
+    repository_id?: number;
+    full_name?: string;
+    status?: string;
+    fingerprint?: string;
+    project_id?: string;
+    evidence_count?: number;
+    error?: string | null;
+    updated_at?: string;
+  }>;
   trace: AnalysisTrace[];
   error: string | null;
   created_at: string;
@@ -124,6 +150,7 @@ export type GitHubTokenConnectResult = {
   user_id: number;
   login: string;
   repository_count: number;
+  account_count: number;
 };
 
 export type AgentCatalogItem = {
@@ -152,6 +179,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   repos: () => request<Repository[]>("/repos"),
+  accounts: () => request<GitHubAccount[]>("/github/accounts"),
   profile: () => request<CareerProfile>("/career/profile"),
   agents: () => request<AgentCatalogItem[]>("/analysis/agents"),
   startJob: (repositoryIds: number[]) =>

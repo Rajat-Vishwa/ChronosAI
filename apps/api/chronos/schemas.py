@@ -8,8 +8,10 @@ class RepositoryOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    github_account_id: int | None
     name: str
     full_name: str
+    account_login: str | None
     description: str | None
     private: bool
     fork: bool
@@ -18,6 +20,11 @@ class RepositoryOut(BaseModel):
     language: str | None
     stars: int
     selected: bool
+    analysis_status: str
+    analysis_fingerprint: str | None
+    last_analyzed_at: datetime | None
+    last_analysis_job_id: str | None
+    last_analysis_error: str | None
     pushed_at: datetime | None
 
 
@@ -33,6 +40,18 @@ class GitHubTokenOut(BaseModel):
     user_id: int
     login: str
     repository_count: int
+    account_count: int
+
+
+class GitHubAccountOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    github_id: str
+    login: str
+    scopes: str | None
+    created_at: datetime
+    updated_at: datetime
 
 
 class AnalysisJobOut(BaseModel):
@@ -43,6 +62,7 @@ class AnalysisJobOut(BaseModel):
     progress: float
     message: str
     repository_ids: list[int]
+    repository_status: dict[str, Any]
     trace: list[dict[str, Any]]
     error: str | None
     created_at: datetime

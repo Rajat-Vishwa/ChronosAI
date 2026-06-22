@@ -49,7 +49,7 @@ async def exchange_code_for_token(settings: Settings, code: str) -> tuple[str, s
     return payload["access_token"], payload.get("scope")
 
 
-def sync_github_account(db: Session, token: str, scopes: str | None) -> User:
+def sync_github_account(db: Session, token: str, scopes: str | None, user: User | None = None) -> User:
     gh = Github(token.strip())
     try:
         gh_user = gh.get_user()
@@ -65,20 +65,24 @@ def sync_github_account(db: Session, token: str, scopes: str | None) -> User:
         except Exception:
             email = None
 
-    account = (
-        db.query(GitHubAccount).filter(GitHubAccount.github_id == github_id).one_or_none()
-    )
+    account = db.query(GitHubAccount).filter(GitHubAccount.github_id == github_id).one_or_none()
     if account:
-        user = account.user
-        user.name = gh_user.name or gh_user.login
-        user.email = email
-        user.avatar_url = gh_user.avatar_url
+        if user and account.user_id != user.id:
+            account.user_id = user.id
+        else:
+            user = account.user
+        if user:
+            user.name = user.name or gh_user.name or gh_user.login
+            user.email = user.email or email
+            user.avatar_url = user.avatar_url or gh_user.avatar_url
         account.access_token = token.strip()
         account.scopes = scopes
+        account.login = gh_user.login
     else:
-        user = User(name=gh_user.name or gh_user.login, email=email, avatar_url=gh_user.avatar_url)
-        db.add(user)
-        db.flush()
+        if not user:
+            user = User(name=gh_user.name or gh_user.login, email=email, avatar_url=gh_user.avatar_url)
+            db.add(user)
+            db.flush()
         account = GitHubAccount(
             user_id=user.id,
             github_id=github_id,
@@ -93,42 +97,75 @@ def sync_github_account(db: Session, token: str, scopes: str | None) -> User:
 
 
 def sync_repositories(db: Session, user: User) -> list[Repository]:
-    account = db.query(GitHubAccount).filter(GitHubAccount.user_id == user.id).first()
-    if not account:
+    accounts = db.query(GitHubAccount).filter(GitHubAccount.user_id == user.id).order_by(GitHubAccount.id).all()
+    if not accounts:
         return seed_demo_repositories(db, user)
 
-    gh = Github(account.access_token)
     synced: list[Repository] = []
-    for repo in gh.get_user().get_repos(affiliation="owner,collaborator,organization_member"):
-        existing = (
-            db.query(Repository)
-            .filter(Repository.user_id == user.id, Repository.github_id == str(repo.id))
-            .one_or_none()
-        )
-        pushed_at = repo.pushed_at.replace(tzinfo=None) if repo.pushed_at else None
-        values = {
-            "name": repo.name,
-            "full_name": repo.full_name,
-            "description": repo.description,
-            "private": repo.private,
-            "fork": repo.fork,
-            "clone_url": repo.clone_url,
-            "html_url": repo.html_url,
-            "default_branch": repo.default_branch,
-            "language": repo.language,
-            "stars": repo.stargazers_count,
-            "pushed_at": pushed_at,
-        }
-        if existing:
-            for key, value in values.items():
-                setattr(existing, key, value)
-            synced.append(existing)
-        else:
-            item = Repository(user_id=user.id, github_id=str(repo.id), **values)
-            db.add(item)
-            synced.append(item)
+    for account in accounts:
+        gh = Github(account.access_token)
+        for repo in gh.get_user().get_repos(affiliation="owner,collaborator,organization_member"):
+            existing = (
+                db.query(Repository)
+                .filter(Repository.user_id == user.id, Repository.github_id == str(repo.id))
+                .one_or_none()
+            )
+            pushed_at = repo.pushed_at.replace(tzinfo=None) if repo.pushed_at else None
+            fingerprint = repository_fingerprint(
+                str(repo.id),
+                repo.full_name,
+                repo.default_branch,
+                pushed_at,
+            )
+            values = {
+                "github_account_id": account.id,
+                "account_login": account.login,
+                "name": repo.name,
+                "full_name": repo.full_name,
+                "description": repo.description,
+                "private": repo.private,
+                "fork": repo.fork,
+                "clone_url": repo.clone_url,
+                "html_url": repo.html_url,
+                "default_branch": repo.default_branch,
+                "language": repo.language,
+                "stars": repo.stargazers_count,
+                "pushed_at": pushed_at,
+                "analysis_status": _next_analysis_status(existing, fingerprint),
+            }
+            if existing:
+                for key, value in values.items():
+                    setattr(existing, key, value)
+                synced.append(existing)
+            else:
+                item = Repository(
+                    user_id=user.id,
+                    github_id=str(repo.id),
+                    selected=False,
+                    **values,
+                )
+                db.add(item)
+                synced.append(item)
     db.commit()
     return db.query(Repository).filter(Repository.user_id == user.id).order_by(Repository.full_name).all()
+
+
+def repository_fingerprint(
+    github_id: str | None,
+    full_name: str,
+    default_branch: str | None,
+    pushed_at,
+) -> str:
+    pushed = pushed_at.isoformat() if pushed_at else "unknown"
+    return f"{github_id or full_name}:{default_branch or 'default'}:{pushed}"
+
+
+def _next_analysis_status(existing: Repository | None, fingerprint: str) -> str:
+    if not existing or not existing.analysis_fingerprint:
+        return "new"
+    if existing.analysis_status == "analyzed" and existing.analysis_fingerprint != fingerprint:
+        return "stale"
+    return existing.analysis_status or "new"
 
 
 def seed_demo_repositories(db: Session, user: User) -> list[Repository]:
