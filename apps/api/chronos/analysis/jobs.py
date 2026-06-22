@@ -113,33 +113,44 @@ def run_analysis_job(job_id: str) -> None:
             repository.last_analysis_error = None
             db.add(repository)
             db.commit()
-            _clear_repository_memory(db, job.user_id, repository)
-            result = _analyze_single_repository(db, job, repository)
-            _append_agent_job_traces(db, job, repository, result)
-            evidence_map = _persist_evidence(db, job, repository, result)
-            evidence_payloads.extend(_synthesis_evidence_payloads(result, evidence_map, repository))
-            agent_output_payloads.extend(_agent_generated_outputs(result, evidence_map, repository.full_name))
-            project_payload = build_project_summary(result, evidence_map)
-            project = ProjectSummary(
-                user_id=job.user_id,
-                repository_id=repository.id,
-                job_id=job.id,
-                **project_payload,
-            )
-            db.add(project)
-            db.flush()
-            project_payload["id"] = project.id
-            project_payloads.append(project_payload)
+            try:
+                _clear_repository_memory(db, job.user_id, repository)
+                result = _analyze_single_repository(db, job, repository)
+                _append_agent_job_traces(db, job, repository, result)
+                evidence_map = _persist_evidence(db, job, repository, result)
+                evidence_payloads.extend(_synthesis_evidence_payloads(result, evidence_map, repository))
+                agent_output_payloads.extend(_agent_generated_outputs(result, evidence_map, repository.full_name))
+                project_payload = build_project_summary(result, evidence_map)
+                project = ProjectSummary(
+                    user_id=job.user_id,
+                    repository_id=repository.id,
+                    job_id=job.id,
+                    **project_payload,
+                )
+                db.add(project)
+                db.flush()
+                project_payload["id"] = project.id
+                project_payloads.append(project_payload)
 
-            for event_payload in build_timeline_events(result, evidence_map):
-                timeline_payloads.append(event_payload)
-                db.add(TimelineEvent(user_id=job.user_id, job_id=job.id, **event_payload))
+                for event_payload in build_timeline_events(result, evidence_map):
+                    timeline_payloads.append(event_payload)
+                    db.add(TimelineEvent(user_id=job.user_id, job_id=job.id, **event_payload))
 
-            for skill_payload in build_skills(result, evidence_map, project.id):
-                db.add(Skill(user_id=job.user_id, **skill_payload))
-                skill_payloads.append(skill_payload)
-            db.commit()
-            _mark_repository_analyzed(db, job, repository, fingerprint, project.id, len(evidence_map))
+                for skill_payload in build_skills(result, evidence_map, project.id):
+                    db.add(Skill(user_id=job.user_id, **skill_payload))
+                    skill_payloads.append(skill_payload)
+                db.commit()
+                _mark_repository_analyzed(db, job, repository, fingerprint, project.id, len(evidence_map))
+            except Exception as exc:
+                db.rollback()
+                _mark_repository_failed(db, job, repository, fingerprint, exc)
+                _update_job(
+                    db,
+                    job,
+                    progress=0.08 + ((index + 1) / max(len(repositories), 1)) * 0.7,
+                    message=f"Failed {repository.full_name}; continuing",
+                )
+                continue
 
         _update_job(db, job, progress=0.84, message="Synthesizing cross-repository career memory")
         synthesis_outputs, synthesis_trace = run_career_synthesis(
@@ -165,7 +176,7 @@ def run_analysis_job(job_id: str) -> None:
             job,
             status="completed",
             progress=1.0,
-            message="Analysis complete",
+            message=_completion_message(job),
             finished_at=_now(),
         )
         db.commit()
@@ -648,6 +659,41 @@ def _mark_repository_analyzed(
         project_id=project_id,
         evidence_count=evidence_count,
     )
+
+
+def _mark_repository_failed(
+    db: Session,
+    job: AnalysisJob,
+    repository: Repository,
+    fingerprint: str,
+    exc: Exception,
+) -> None:
+    error = str(exc)[:1000]
+    repository.analysis_status = "failed"
+    repository.last_analysis_error = error
+    repository.last_analysis_job_id = job.id
+    db.add(repository)
+    db.commit()
+    _update_repository_job_status(
+        db,
+        job,
+        repository,
+        status="failed",
+        fingerprint=fingerprint,
+        message=f"Failed analysis for {repository.full_name}: {error}",
+        error=error,
+    )
+
+
+def _completion_message(job: AnalysisJob) -> str:
+    failed = sum(
+        1
+        for item in (job.repository_status or {}).values()
+        if isinstance(item, dict) and item.get("status") == "failed"
+    )
+    if failed:
+        return f"Analysis complete with {failed} failed repos"
+    return "Analysis complete"
 
 
 def _clone_url_for_repository(db: Session, repository: Repository) -> str | None:

@@ -254,3 +254,78 @@ def test_run_analysis_job_reuses_completed_repository(monkeypatch, db_session) -
     assert job.status == "completed"
     assert job.repository_status[str(repo.id)]["status"] == "reused"
     assert repo.analysis_status == "analyzed"
+
+
+def test_run_analysis_job_marks_repo_failed_and_continues(monkeypatch, db_session) -> None:
+    user = User(name="Local Dev")
+    db_session.add(user)
+    db_session.flush()
+    broken = Repository(
+        user_id=user.id,
+        github_id="broken",
+        name="broken",
+        full_name="local-dev/broken",
+        private=False,
+        fork=False,
+        clone_url=None,
+        default_branch="main",
+        analysis_status="new",
+    )
+    good = Repository(
+        user_id=user.id,
+        github_id="good",
+        name="good",
+        full_name="local-dev/good",
+        private=False,
+        fork=False,
+        clone_url=None,
+        default_branch="main",
+        analysis_status="analyzed",
+    )
+    db_session.add_all([broken, good])
+    db_session.flush()
+    good.analysis_fingerprint = repository_fingerprint(
+        good.github_id,
+        good.full_name,
+        good.default_branch,
+        good.pushed_at,
+    )
+    project = ProjectSummary(
+        user_id=user.id,
+        repository_id=good.id,
+        title=good.full_name,
+        description="Existing analysis",
+        architecture="Existing architecture",
+        contribution="Existing contribution",
+        tech_stack=["Python"],
+        achievements=[],
+        evidence_ids=[],
+    )
+    db_session.add(project)
+    job = AnalysisJob(user_id=user.id, repository_ids=[broken.id, good.id])
+    db_session.add(job)
+    db_session.commit()
+
+    def fail_broken(db, job, repository):
+        if repository.id == broken.id:
+            raise RuntimeError("repo exploded")
+        raise AssertionError("good repo should be reused")
+
+    monkeypatch.setattr("chronos.analysis.jobs._analyze_single_repository", fail_broken)
+    monkeypatch.setattr(
+        "chronos.analysis.jobs.get_settings",
+        lambda: Settings(CHRONOS_AGENT_ANALYSIS_ENABLED=False),
+    )
+
+    run_analysis_job(job.id)
+    db_session.refresh(job)
+    db_session.refresh(broken)
+    db_session.refresh(good)
+
+    assert job.status == "completed"
+    assert "1 failed repos" in job.message
+    assert broken.analysis_status == "failed"
+    assert broken.last_analysis_error == "repo exploded"
+    assert job.repository_status[str(broken.id)]["status"] == "failed"
+    assert job.repository_status[str(good.id)]["status"] == "reused"
+    assert good.analysis_status == "analyzed"
