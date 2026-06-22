@@ -94,6 +94,7 @@ Configured agents:
 - Timeline Agent
 - Skill Extraction Agent
 - Output Writer Agent
+- Career Synthesis Agent
 - Career Chat Agent
 - Career Output Agent
 

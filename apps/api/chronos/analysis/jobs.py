@@ -16,6 +16,7 @@ from chronos.analysis.agents import (
 )
 from chronos.analysis.analyzer import analyze_metadata_only, analyze_repository
 from chronos.analysis.github_metadata import extract_github_repository_evidence
+from chronos.analysis.synthesis import run_career_synthesis
 from chronos.config import get_settings
 from chronos.db import SessionLocal
 from chronos.models import (
@@ -31,6 +32,7 @@ from chronos.models import (
 
 
 def run_analysis_job(job_id: str) -> None:
+    settings = get_settings()
     db = SessionLocal()
     job = db.get(AnalysisJob, job_id)
     if not job:
@@ -42,6 +44,8 @@ def run_analysis_job(job_id: str) -> None:
         repositories = db.query(Repository).filter(Repository.id.in_(job.repository_ids)).all()
         project_payloads: list[dict] = []
         skill_payloads: list[dict] = []
+        timeline_payloads: list[dict] = []
+        evidence_payloads: list[dict] = []
         agent_output_payloads: list[dict] = []
 
         for index, repository in enumerate(repositories):
@@ -55,6 +59,7 @@ def run_analysis_job(job_id: str) -> None:
             result = _analyze_single_repository(db, job, repository)
             _append_agent_job_traces(db, job, repository, result)
             evidence_map = _persist_evidence(db, job, repository, result)
+            evidence_payloads.extend(_synthesis_evidence_payloads(result, evidence_map, repository))
             agent_output_payloads.extend(_agent_generated_outputs(result, evidence_map, repository.full_name))
             project_payload = build_project_summary(result, evidence_map)
             project = ProjectSummary(
@@ -69,6 +74,7 @@ def run_analysis_job(job_id: str) -> None:
             project_payloads.append(project_payload)
 
             for event_payload in build_timeline_events(result, evidence_map):
+                timeline_payloads.append(event_payload)
                 db.add(TimelineEvent(user_id=job.user_id, job_id=job.id, **event_payload))
 
             for skill_payload in build_skills(result, evidence_map, project.id):
@@ -76,8 +82,23 @@ def run_analysis_job(job_id: str) -> None:
                 skill_payloads.append(skill_payload)
             db.commit()
 
-        _update_job(db, job, progress=0.86, message="Generating career outputs")
-        for output in [*build_outputs(project_payloads, skill_payloads), *agent_output_payloads]:
+        _update_job(db, job, progress=0.84, message="Synthesizing cross-repository career memory")
+        synthesis_outputs, synthesis_trace = run_career_synthesis(
+            projects=project_payloads,
+            skills=skill_payloads,
+            timeline=timeline_payloads,
+            evidence=evidence_payloads,
+            settings=settings,
+        )
+        if synthesis_trace:
+            _append_job_trace(db, job, synthesis_trace, "Career Synthesis Agent")
+
+        _update_job(db, job, progress=0.9, message="Generating career outputs")
+        for output in [
+            *build_outputs(project_payloads, skill_payloads),
+            *agent_output_payloads,
+            *synthesis_outputs,
+        ]:
             if output["evidence_ids"]:
                 db.add(GeneratedOutput(user_id=job.user_id, **output))
         _update_job(
@@ -203,6 +224,29 @@ def _persist_evidence(db: Session, job: AnalysisJob, repository: Repository, res
     return evidence_map
 
 
+def _synthesis_evidence_payloads(result, evidence_map: dict[str, str], repository: Repository) -> list[dict]:
+    payloads = []
+    for candidate in result.evidence:
+        evidence_id = evidence_map.get(candidate.local_id)
+        if not evidence_id:
+            continue
+        payloads.append(
+            {
+                "id": evidence_id,
+                "repository": repository.full_name,
+                "kind": candidate.kind,
+                "title": candidate.title,
+                "summary": candidate.summary,
+                "file_path": candidate.file_path,
+                "commit_sha": candidate.commit_sha,
+                "url": _evidence_url(repository, candidate),
+                "snippet": (candidate.snippet or "")[:1200],
+                "occurred_at": candidate.occurred_at.isoformat() if candidate.occurred_at else None,
+            }
+        )
+    return payloads
+
+
 def _agent_generated_outputs(result, evidence_map: dict[str, str], repository_name: str) -> list[dict]:
     output_payload = result.agent_outputs.get("output_writer_agent")
     if not isinstance(output_payload, dict):
@@ -249,6 +293,30 @@ def _append_agent_job_traces(db: Session, job: AnalysisJob, repository: Reposito
                 **agent_trace,
             }
         )
+    job.trace = trace[-200:]
+    job.updated_at = _now()
+    db.add(job)
+    db.commit()
+
+
+def _append_job_trace(db: Session, job: AnalysisJob, trace_item: dict, default_label: str) -> None:
+    accepted = trace_item.get("accepted", {})
+    rejected = trace_item.get("rejected", {})
+    accepted_total = sum(int(value or 0) for value in accepted.values())
+    rejected_total = sum(int(value or 0) for value in rejected.values())
+    suffix = f"{accepted_total} accepted"
+    if rejected_total:
+        suffix += f", {rejected_total} rejected"
+    trace = list(job.trace or [])
+    trace.append(
+        {
+            "at": trace_item.get("finished_at") or _now().isoformat(),
+            "status": job.status,
+            "progress": job.progress,
+            "message": f"{trace_item.get('label') or default_label} {trace_item.get('status', 'completed')}: {suffix}",
+            **trace_item,
+        }
+    )
     job.trace = trace[-200:]
     job.updated_at = _now()
     db.add(job)

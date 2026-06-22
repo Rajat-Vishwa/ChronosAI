@@ -59,6 +59,32 @@ class MockLLMProvider:
                 ],
                 "evidence_ids": ids[:3],
             }
+        if agent_name == "career_synthesis_agent":
+            return {
+                "summary": "Chronos synthesized the selected repositories into one evidence-backed career memory.",
+                "positioning": "Evidence-backed software engineer with cross-repository project delivery.",
+                "themes": [
+                    {
+                        "title": "Repository-backed engineering delivery",
+                        "summary": "Built and evolved software across the selected repositories.",
+                        "evidence_ids": ids[:3],
+                    }
+                ],
+                "outputs": {
+                    "resume_bullets": [
+                        {
+                            "text": "Built evidence-backed software across selected repositories.",
+                            "evidence_ids": ids[:3],
+                        }
+                    ],
+                    "linkedin_section": {
+                        "headline": "Software engineer with evidence-backed project delivery",
+                        "summary": "Built repository-backed systems with traceable code and delivery evidence.",
+                        "evidence_ids": ids[:3],
+                    },
+                },
+                "evidence_ids": ids[:3],
+            }
         return {
             "summary": f"Mock agent analysis for {repo} based on {len(evidence)} evidence items.",
             "purpose": payload.get("repository", {}).get("description") or f"{repo} software project",

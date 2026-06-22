@@ -35,6 +35,7 @@ REPOSITORY_AGENT_SPECS = [
 ]
 
 MEMORY_AGENT_SPECS = [
+    AgentSpec("career_synthesis_agent", "heavy", "career_synthesis_agent.md"),
     AgentSpec("career_chat_agent", "heavy", "career_chat_agent.md"),
     AgentSpec("career_output_agent", "heavy", "career_output_agent.md"),
 ]
