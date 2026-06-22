@@ -2,7 +2,13 @@ from pathlib import Path
 
 from git import Repo
 
-from chronos.analysis.analyzer import analyze_repository, detect_stack, extract_code_structure, extract_git_history
+from chronos.analysis.analyzer import (
+    analyze_repository,
+    detect_stack,
+    extract_code_structure,
+    extract_git_history,
+    extract_project_signals,
+)
 
 
 def test_detect_stack_reads_manifests(tmp_path: Path) -> None:
@@ -79,6 +85,53 @@ def test_extract_code_structure_reads_python_and_next_routes(tmp_path: Path) -> 
     assert by_path["app/api/reports/route.ts"].metadata["routes"] == [
         {"method": "GET", "path": "/reports", "handler": "GET"}
     ]
+
+
+def test_extract_project_signals_reads_manifests_ci_and_containers(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text(
+        '{"scripts":{"test":"vitest run","build":"next build"},'
+        '"dependencies":{"next":"latest","react":"latest"},'
+        '"devDependencies":{"@playwright/test":"latest","typescript":"latest"}}',
+        encoding="utf-8",
+    )
+    (tmp_path / ".github" / "workflows").mkdir(parents=True)
+    (tmp_path / ".github" / "workflows" / "ci.yml").write_text(
+        "name: CI\n"
+        "on:\n"
+        "  push:\n"
+        "  pull_request:\n"
+        "jobs:\n"
+        "  test:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@v4\n"
+        "      - run: npm test\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "Dockerfile").write_text(
+        "FROM node:22-alpine\nEXPOSE 3000\nCMD [\"npm\", \"start\"]\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -q\n", encoding="utf-8")
+
+    evidence = extract_project_signals(
+        tmp_path,
+        [
+            Path("package.json"),
+            Path(".github/workflows/ci.yml"),
+            Path("Dockerfile"),
+            Path("pytest.ini"),
+        ],
+    )
+
+    by_type = {item.metadata["signal_type"]: item for item in evidence}
+    assert by_type["node_manifest"].metadata["test_scripts"] == {"test": "vitest run"}
+    assert "Next.js" in by_type["node_manifest"].metadata["technologies"]
+    assert by_type["ci_workflow"].metadata["jobs"] == ["test"]
+    assert by_type["ci_workflow"].metadata["triggers"] == ["push", "pull_request"]
+    assert by_type["container"].metadata["base_images"] == ["node:22-alpine"]
+    assert by_type["container"].metadata["exposed_ports"] == ["3000"]
+    assert "Pytest" in by_type["test_config"].metadata["technologies"]
 
 
 def test_git_history_extracts_diff_and_file_evolution_evidence(tmp_path: Path) -> None:

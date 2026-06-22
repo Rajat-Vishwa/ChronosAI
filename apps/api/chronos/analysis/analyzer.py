@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import tomllib
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -29,6 +30,7 @@ MAX_DIFF_CHARS = 3000
 MAX_FILE_EVOLUTION_EVIDENCE = 12
 MAX_STRUCTURE_FILES = 120
 MAX_STRUCTURE_SYMBOLS = 30
+MAX_PROJECT_SIGNAL_FILES = 80
 
 
 @dataclass
@@ -80,11 +82,15 @@ def analyze_repository(repo_path: Path, repo_name: str, description: str | None 
     structure_evidence = extract_code_structure(repo_path, files)
     evidence.extend(structure_evidence)
 
+    signal_evidence = extract_project_signals(repo_path, files)
+    evidence.extend(signal_evidence)
+
     commit_evidence, ownership, month_activity = extract_git_history(repo_path)
     evidence.extend(commit_evidence)
 
     feature_findings, feature_evidence = infer_features(repo_path, files, stack)
     feature_findings.extend(structure_feature_findings(structure_evidence, stack))
+    feature_findings.extend(project_signal_findings(signal_evidence, stack))
     evidence.extend(feature_evidence)
     for feature in feature_findings:
         if not feature.evidence_local_ids:
@@ -92,7 +98,17 @@ def analyze_repository(repo_path: Path, repo_name: str, description: str | None 
                 item.local_id
                 for item in evidence
                 if item.kind
-                in {"file", "manifest", "devops", "test", "feature", "diff", "file_evolution", "code_structure"}
+                in {
+                    "file",
+                    "manifest",
+                    "devops",
+                    "test",
+                    "feature",
+                    "diff",
+                    "file_evolution",
+                    "code_structure",
+                    "project_signal",
+                }
             ][:3]
             feature.evidence_local_ids = matches
 
@@ -307,6 +323,523 @@ def structure_feature_findings(evidence: list[EvidenceCandidate], stack: list[st
             )
         )
     return findings
+
+
+def extract_project_signals(
+    repo_path: Path,
+    files: list[Path],
+    max_files: int = MAX_PROJECT_SIGNAL_FILES,
+) -> list[EvidenceCandidate]:
+    evidence: list[EvidenceCandidate] = []
+    candidates = sorted(
+        [path for path in files if _is_project_signal_file(path)],
+        key=_project_signal_priority,
+    )[:max_files]
+    for path in candidates:
+        relative = str(path).replace("\\", "/")
+        text = _safe_read(repo_path / path, 40_000)
+        if not text.strip():
+            continue
+        candidate = _project_signal_candidate(relative, text)
+        if candidate:
+            evidence.append(candidate)
+    return evidence
+
+
+def project_signal_findings(evidence: list[EvidenceCandidate], stack: list[str]) -> list[FeatureFinding]:
+    by_type: dict[str, list[EvidenceCandidate]] = defaultdict(list)
+    for item in evidence:
+        signal_type = item.metadata.get("signal_type")
+        if signal_type:
+            by_type[signal_type].append(item)
+
+    findings: list[FeatureFinding] = []
+    ci_ids = [item.local_id for item in by_type.get("ci_workflow", [])][:6]
+    container_ids = [
+        item.local_id
+        for item in [*by_type.get("container", []), *by_type.get("compose", [])]
+    ][:6]
+    test_ids = [
+        item.local_id
+        for item in [
+            *by_type.get("test_config", []),
+            *[
+                candidate
+                for candidate in by_type.get("node_manifest", [])
+                if candidate.metadata.get("test_scripts")
+            ],
+            *[
+                candidate
+                for candidate in by_type.get("python_manifest", [])
+                if candidate.metadata.get("test_tools")
+            ],
+            *[
+                candidate
+                for candidate in by_type.get("python_requirements", [])
+                if candidate.metadata.get("test_tools")
+            ],
+        ]
+    ][:6]
+    dependency_ids = [
+        item.local_id
+        for item in [
+            *by_type.get("node_manifest", []),
+            *by_type.get("python_manifest", []),
+            *by_type.get("python_requirements", []),
+        ]
+    ][:6]
+
+    if ci_ids:
+        findings.append(
+            FeatureFinding(
+                title="Configured CI/CD workflow automation",
+                summary="Structured workflow evidence identified CI triggers, jobs, actions, or commands.",
+                evidence_local_ids=ci_ids,
+                technologies=_techs_for_category("DevOps", stack),
+                category="DevOps",
+            )
+        )
+    if container_ids:
+        findings.append(
+            FeatureFinding(
+                title="Containerized runtime or local development environment",
+                summary="Structured container evidence identified Dockerfiles or compose services.",
+                evidence_local_ids=container_ids,
+                technologies=_techs_for_category("DevOps", stack),
+                category="DevOps",
+            )
+        )
+    if test_ids:
+        findings.append(
+            FeatureFinding(
+                title="Configured test and verification tooling",
+                summary="Structured project evidence identified test runners, scripts, or config files.",
+                evidence_local_ids=test_ids,
+                technologies=_techs_for_category("Quality", stack),
+                category="Quality",
+            )
+        )
+    if dependency_ids:
+        findings.append(
+            FeatureFinding(
+                title="Managed dependency and runtime surface",
+                summary="Structured manifest evidence identified runtime dependencies, scripts, or tooling.",
+                evidence_local_ids=dependency_ids,
+                technologies=stack[:6],
+                category="Architecture",
+            )
+        )
+    return findings
+
+
+def _is_project_signal_file(path: Path) -> bool:
+    name = path.name.lower()
+    normalized = str(path).replace("\\", "/").lower()
+    return (
+        name == "package.json"
+        or name == "pyproject.toml"
+        or name.startswith("requirements") and name.endswith(".txt")
+        or normalized.startswith(".github/workflows/") and path.suffix.lower() in {".yml", ".yaml"}
+        or name == "dockerfile"
+        or name.startswith("dockerfile.")
+        or name in {"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"}
+        or _is_test_config_file(path)
+    )
+
+
+def _project_signal_priority(path: Path) -> tuple[int, str]:
+    normalized = str(path).replace("\\", "/").lower()
+    name = path.name.lower()
+    if normalized.startswith(".github/workflows/"):
+        rank = 0
+    elif name in {"package.json", "pyproject.toml"} or name.startswith("requirements"):
+        rank = 1
+    elif "docker" in name or name in {"compose.yml", "compose.yaml"}:
+        rank = 2
+    elif _is_test_config_file(path):
+        rank = 3
+    else:
+        rank = 4
+    return rank, normalized
+
+
+def _project_signal_candidate(relative: str, text: str) -> EvidenceCandidate | None:
+    path = Path(relative)
+    name = path.name.lower()
+    normalized = relative.lower()
+    if name == "package.json":
+        return _node_manifest_signal(relative, text)
+    if name == "pyproject.toml":
+        return _python_manifest_signal(relative, text)
+    if name.startswith("requirements") and name.endswith(".txt"):
+        return _python_requirements_signal(relative, text)
+    if normalized.startswith(".github/workflows/") and path.suffix.lower() in {".yml", ".yaml"}:
+        return _github_workflow_signal(relative, text)
+    if name == "dockerfile" or name.startswith("dockerfile."):
+        return _dockerfile_signal(relative, text)
+    if name in {"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"}:
+        return _compose_signal(relative, text)
+    if _is_test_config_file(path):
+        return _test_config_signal(relative, text)
+    return None
+
+
+def _node_manifest_signal(relative: str, text: str) -> EvidenceCandidate | None:
+    try:
+        data = json.loads(text)
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    scripts = _string_dict(data.get("scripts", {}))
+    dependencies = _string_dict(data.get("dependencies", {}))
+    dev_dependencies = _string_dict(data.get("devDependencies", {}))
+    all_dependencies = {**dependencies, **dev_dependencies}
+    technologies = _node_technologies(all_dependencies)
+    metadata = {
+        "signal_type": "node_manifest",
+        "technologies": technologies,
+        "scripts": scripts,
+        "test_scripts": _matching_scripts(scripts, ("test", "vitest", "jest", "playwright", "cypress")),
+        "build_scripts": _matching_scripts(scripts, ("build", "compile", "bundle", "next build")),
+        "dependencies": list(dependencies)[:40],
+        "dev_dependencies": list(dev_dependencies)[:40],
+        "package_manager": data.get("packageManager"),
+        "engines": data.get("engines", {}),
+        "evidence_source": "project_signal",
+    }
+    summary_parts = []
+    if scripts:
+        summary_parts.append(f"scripts: {', '.join(list(scripts)[:8])}")
+    if all_dependencies:
+        summary_parts.append(f"dependencies: {', '.join(list(all_dependencies)[:8])}")
+    return EvidenceCandidate(
+        kind="project_signal",
+        title=f"Node project manifest in {relative}",
+        summary="; ".join(summary_parts) or "package.json defines Node project metadata.",
+        file_path=relative,
+        snippet=_signal_snippet(metadata),
+        metadata=metadata,
+    )
+
+
+def _python_manifest_signal(relative: str, text: str) -> EvidenceCandidate | None:
+    try:
+        data = tomllib.loads(text)
+    except Exception:
+        data = {}
+    project = data.get("project", {}) if isinstance(data, dict) else {}
+    tool = data.get("tool", {}) if isinstance(data, dict) else {}
+    if not isinstance(project, dict):
+        project = {}
+    if not isinstance(tool, dict):
+        tool = {}
+    dependencies = _python_manifest_dependencies(project, tool)
+    technologies = _python_technologies_from_text(text)
+    metadata = {
+        "signal_type": "python_manifest",
+        "technologies": technologies,
+        "dependencies": dependencies[:60],
+        "test_tools": _matching_keywords(text, ("pytest", "ruff", "mypy", "coverage", "tox", "nox")),
+        "scripts": list(_string_dict(project.get("scripts", {})))[:30],
+        "tool_sections": sorted(str(key) for key in tool.keys())[:40] if isinstance(tool, dict) else [],
+        "build_backend": data.get("build-system", {}).get("build-backend")
+        if isinstance(data.get("build-system"), dict)
+        else None,
+        "evidence_source": "project_signal",
+    }
+    summary_parts = []
+    if dependencies:
+        summary_parts.append(f"dependencies: {', '.join(dependencies[:8])}")
+    if metadata["tool_sections"]:
+        summary_parts.append(f"tool sections: {', '.join(metadata['tool_sections'][:8])}")
+    return EvidenceCandidate(
+        kind="project_signal",
+        title=f"Python project manifest in {relative}",
+        summary="; ".join(summary_parts) or "pyproject.toml defines Python project metadata.",
+        file_path=relative,
+        snippet=_signal_snippet(metadata),
+        metadata=metadata,
+    )
+
+
+def _python_requirements_signal(relative: str, text: str) -> EvidenceCandidate | None:
+    dependencies = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith(("#", "-r", "--"))
+    ]
+    metadata = {
+        "signal_type": "python_requirements",
+        "technologies": _python_technologies_from_text(text),
+        "dependencies": dependencies[:60],
+        "test_tools": _matching_keywords(text, ("pytest", "coverage", "tox", "nox")),
+        "evidence_source": "project_signal",
+    }
+    return EvidenceCandidate(
+        kind="project_signal",
+        title=f"Python requirements in {relative}",
+        summary=f"Requirements file lists {len(dependencies)} dependencies.",
+        file_path=relative,
+        snippet=_signal_snippet(metadata),
+        metadata=metadata,
+    )
+
+
+def _github_workflow_signal(relative: str, text: str) -> EvidenceCandidate | None:
+    metadata = {
+        "signal_type": "ci_workflow",
+        "technologies": ["GitHub Actions"],
+        "workflow_name": _yaml_scalar(text, "name"),
+        "triggers": _workflow_triggers(text),
+        "jobs": _workflow_jobs(text),
+        "uses": _dedupe(re.findall(r"(?m)^\s*uses:\s*([^\s#]+)", text))[:30],
+        "commands": _dedupe(re.findall(r"(?m)^\s*run:\s*(.+)", text))[:30],
+        "evidence_source": "project_signal",
+    }
+    bits = []
+    if metadata["triggers"]:
+        bits.append(f"triggers: {', '.join(metadata['triggers'][:6])}")
+    if metadata["jobs"]:
+        bits.append(f"jobs: {', '.join(metadata['jobs'][:6])}")
+    if metadata["commands"]:
+        bits.append(f"commands: {', '.join(metadata['commands'][:4])}")
+    return EvidenceCandidate(
+        kind="project_signal",
+        title=f"GitHub Actions workflow in {relative}",
+        summary="; ".join(bits) or "Workflow file defines GitHub Actions automation.",
+        file_path=relative,
+        snippet=_signal_snippet(metadata),
+        metadata=metadata,
+    )
+
+
+def _dockerfile_signal(relative: str, text: str) -> EvidenceCandidate | None:
+    from_images = _dedupe(re.findall(r"(?im)^\s*FROM\s+([^\s]+)", text))[:10]
+    exposed_ports = _dedupe(re.findall(r"(?im)^\s*EXPOSE\s+(.+)", text))[:10]
+    run_commands = _dedupe(re.findall(r"(?im)^\s*RUN\s+(.+)", text))[:12]
+    metadata = {
+        "signal_type": "container",
+        "technologies": ["Docker"],
+        "base_images": from_images,
+        "exposed_ports": exposed_ports,
+        "run_commands": run_commands,
+        "entrypoint": _docker_instruction(text, "ENTRYPOINT"),
+        "command": _docker_instruction(text, "CMD"),
+        "evidence_source": "project_signal",
+    }
+    summary = f"Dockerfile builds from {', '.join(from_images) or 'a base image'}."
+    if exposed_ports:
+        summary += f" Exposes {', '.join(exposed_ports)}."
+    return EvidenceCandidate(
+        kind="project_signal",
+        title=f"Dockerfile runtime definition in {relative}",
+        summary=summary,
+        file_path=relative,
+        snippet=_signal_snippet(metadata),
+        metadata=metadata,
+    )
+
+
+def _compose_signal(relative: str, text: str) -> EvidenceCandidate | None:
+    services = _compose_services(text)
+    metadata = {
+        "signal_type": "compose",
+        "technologies": ["Docker Compose"],
+        "services": services,
+        "images": _dedupe(re.findall(r"(?m)^\s*image:\s*([^\s#]+)", text))[:30],
+        "ports": _dedupe(re.findall(r"(?m)^\s*-\s*['\"]?([0-9:./tcpudp-]+)['\"]?", text))[:30],
+        "builds": _dedupe(re.findall(r"(?m)^\s*build:\s*(.+)", text))[:20],
+        "evidence_source": "project_signal",
+    }
+    return EvidenceCandidate(
+        kind="project_signal",
+        title=f"Compose service topology in {relative}",
+        summary=f"Compose file defines services: {', '.join(services[:8]) or 'service topology'}.",
+        file_path=relative,
+        snippet=_signal_snippet(metadata),
+        metadata=metadata,
+    )
+
+
+def _test_config_signal(relative: str, text: str) -> EvidenceCandidate | None:
+    name = Path(relative).name.lower()
+    frameworks = _test_frameworks(name, text)
+    metadata = {
+        "signal_type": "test_config",
+        "technologies": frameworks or ["Testing"],
+        "frameworks": frameworks,
+        "config_file": relative,
+        "commands": _dedupe(re.findall(r"(?m)^\s*(?:command|script|run)\s*[:=]\s*(.+)", text))[:20],
+        "evidence_source": "project_signal",
+    }
+    return EvidenceCandidate(
+        kind="project_signal",
+        title=f"Test configuration in {relative}",
+        summary=f"{relative} configures {', '.join(frameworks) or 'test tooling'}.",
+        file_path=relative,
+        snippet=_signal_snippet(metadata),
+        metadata=metadata,
+    )
+
+
+def _node_technologies(dependencies: dict[str, str]) -> list[str]:
+    techs = ["Node.js"]
+    checks = {
+        "next": "Next.js",
+        "react": "React",
+        "tailwindcss": "Tailwind CSS",
+        "@tanstack/react-query": "TanStack Query",
+        "reactflow": "React Flow",
+        "@xyflow/react": "React Flow",
+        "framer-motion": "Framer Motion",
+        "typescript": "TypeScript",
+        "vitest": "Vitest",
+        "@playwright/test": "Playwright",
+        "jest": "Jest",
+        "cypress": "Cypress",
+        "express": "Express",
+    }
+    for dependency, tech in checks.items():
+        if dependency in dependencies:
+            techs.append(tech)
+    return _dedupe(techs)
+
+
+def _python_technologies_from_text(text: str) -> list[str]:
+    lowered = text.lower()
+    techs = ["Python"]
+    checks = {
+        "fastapi": "FastAPI",
+        "sqlalchemy": "SQLAlchemy",
+        "celery": "Celery",
+        "redis": "Redis",
+        "openai": "OpenAI",
+        "pytest": "Pytest",
+        "pydantic": "Pydantic",
+        "django": "Django",
+        "flask": "Flask",
+    }
+    for needle, tech in checks.items():
+        if needle in lowered:
+            techs.append(tech)
+    return _dedupe(techs)
+
+
+def _python_manifest_dependencies(project: dict, tool: dict) -> list[str]:
+    dependencies: list[str] = []
+    dependencies.extend(str(value) for value in project.get("dependencies", []) if value)
+    optional = project.get("optional-dependencies", {})
+    if isinstance(optional, dict):
+        for values in optional.values():
+            dependencies.extend(str(value) for value in values if value)
+
+    poetry = tool.get("poetry", {}) if isinstance(tool, dict) else {}
+    if isinstance(poetry, dict):
+        for section in ("dependencies", "dev-dependencies"):
+            values = poetry.get(section, {})
+            if isinstance(values, dict):
+                dependencies.extend(str(name) for name in values if name.lower() != "python")
+    return _dedupe(_dependency_name(value) for value in dependencies)[:80]
+
+
+def _matching_scripts(scripts: dict[str, str], needles: tuple[str, ...]) -> dict[str, str]:
+    matches = {}
+    for name, command in scripts.items():
+        haystack = f"{name} {command}".lower()
+        if any(needle in haystack for needle in needles):
+            matches[name] = command
+    return matches
+
+
+def _matching_keywords(text: str, needles: tuple[str, ...]) -> list[str]:
+    lowered = text.lower()
+    return [needle for needle in needles if needle in lowered]
+
+
+def _workflow_triggers(text: str) -> list[str]:
+    inline = re.search(r"(?m)^on:\s*\[([^\]]+)\]", text)
+    if inline:
+        return _dedupe(part.strip(" '\"") for part in inline.group(1).split(","))
+    scalar = re.search(r"(?m)^on:\s*([A-Za-z0-9_-]+)\s*$", text)
+    if scalar:
+        return [scalar.group(1)]
+    block = re.search(r"(?m)^on:\s*\n(?P<body>(?:[ \t]{2,}.+\n?)+)", text)
+    if not block:
+        return []
+    return _dedupe(
+        match.group(1)
+        for match in re.finditer(r"(?m)^[ \t]{2}([A-Za-z0-9_-]+):?", block.group("body"))
+    )
+
+
+def _workflow_jobs(text: str) -> list[str]:
+    block = re.search(r"(?m)^jobs:\s*\n(?P<body>(?:[ \t]{2,}.+\n?)+)", text)
+    if not block:
+        return []
+    return _dedupe(
+        match.group(1)
+        for match in re.finditer(r"(?m)^[ \t]{2}([A-Za-z0-9_-]+):\s*$", block.group("body"))
+    )
+
+
+def _yaml_scalar(text: str, key: str) -> str | None:
+    match = re.search(rf"(?m)^{re.escape(key)}:\s*['\"]?([^'\"\n#]+)", text)
+    return match.group(1).strip() if match else None
+
+
+def _docker_instruction(text: str, instruction: str) -> str | None:
+    match = re.search(rf"(?im)^\s*{instruction}\s+(.+)", text)
+    return match.group(1).strip() if match else None
+
+
+def _compose_services(text: str) -> list[str]:
+    block = re.search(r"(?m)^services:\s*\n(?P<body>(?:[ \t]{2,}.+\n?)+)", text)
+    if not block:
+        return []
+    return _dedupe(
+        match.group(1)
+        for match in re.finditer(r"(?m)^[ \t]{2}([A-Za-z0-9_.-]+):\s*$", block.group("body"))
+    )
+
+
+def _test_frameworks(name: str, text: str) -> list[str]:
+    haystack = f"{name}\n{text}".lower()
+    checks = {
+        "pytest": "Pytest",
+        "vitest": "Vitest",
+        "playwright": "Playwright",
+        "jest": "Jest",
+        "cypress": "Cypress",
+        "coverage": "Coverage",
+    }
+    return _dedupe(tech for needle, tech in checks.items() if needle in haystack)
+
+
+def _is_test_config_file(path: Path) -> bool:
+    name = path.name.lower()
+    return (
+        name in {"pytest.ini", "tox.ini", "noxfile.py"}
+        or name.startswith("vitest.config.")
+        or name.startswith("playwright.config.")
+        or name.startswith("jest.config.")
+        or name.startswith("cypress.config.")
+    )
+
+
+def _string_dict(value) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    return {str(key): str(item) for key, item in value.items()}
+
+
+def _dependency_name(value: str) -> str:
+    match = re.match(r"\s*([A-Za-z0-9_.-]+)", value)
+    return match.group(1) if match else value
+
+
+def _signal_snippet(metadata: dict) -> str:
+    return json.dumps(metadata, indent=2, ensure_ascii=True, default=str)[:2400]
 
 
 def _python_structure(text: str) -> dict:
