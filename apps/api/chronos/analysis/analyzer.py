@@ -57,6 +57,7 @@ class AnalysisResult:
     timeline: list[dict]
     evidence: list[EvidenceCandidate]
     ownership: dict
+    agent_outputs: dict = field(default_factory=dict)
 
 
 def analyze_repository(repo_path: Path, repo_name: str, description: str | None = None) -> AnalysisResult:

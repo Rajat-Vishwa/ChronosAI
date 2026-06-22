@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     keep_clones: bool = Field(default=False, alias="CHRONOS_KEEP_CLONES")
     git_clone_depth: int = Field(default=100, alias="CHRONOS_GIT_CLONE_DEPTH")
     llm_provider: str = Field(default="openai", alias="CHRONOS_LLM_PROVIDER")
+    agent_analysis_enabled: bool = Field(default=True, alias="CHRONOS_AGENT_ANALYSIS_ENABLED")
+    agent_max_files: int = Field(default=80, alias="CHRONOS_AGENT_MAX_FILES")
+    agent_snippet_chars: int = Field(default=2400, alias="CHRONOS_AGENT_SNIPPET_CHARS")
 
     github_client_id: str | None = Field(default=None, alias="GITHUB_CLIENT_ID")
     github_client_secret: str | None = Field(default=None, alias="GITHUB_CLIENT_SECRET")
@@ -32,6 +35,24 @@ class Settings(BaseSettings):
     )
     azure_openai_deployment: str | None = Field(default=None, alias="AZURE_OPENAI_DEPLOYMENT")
     azure_openai_model: str | None = Field(default=None, alias="AZURE_OPENAI_MODEL")
+
+    azure_openai_heavy_api_key: str | None = Field(default=None, alias="AZURE_OPENAI_HEAVY_API_KEY")
+    azure_openai_heavy_endpoint: str | None = Field(default=None, alias="AZURE_OPENAI_HEAVY_ENDPOINT")
+    azure_openai_heavy_api_version: str | None = Field(
+        default=None, alias="AZURE_OPENAI_HEAVY_API_VERSION"
+    )
+    azure_openai_heavy_deployment: str | None = Field(
+        default=None, alias="AZURE_OPENAI_HEAVY_DEPLOYMENT"
+    )
+
+    azure_openai_light_api_key: str | None = Field(default=None, alias="AZURE_OPENAI_LIGHT_API_KEY")
+    azure_openai_light_endpoint: str | None = Field(default=None, alias="AZURE_OPENAI_LIGHT_ENDPOINT")
+    azure_openai_light_api_version: str = Field(
+        default="2025-01-01-preview", alias="AZURE_OPENAI_LIGHT_API_VERSION"
+    )
+    azure_openai_light_deployment: str | None = Field(
+        default=None, alias="AZURE_OPENAI_LIGHT_DEPLOYMENT"
+    )
 
 
 @lru_cache

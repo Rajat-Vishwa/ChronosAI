@@ -8,6 +8,7 @@ from urllib.parse import quote
 from git import Repo
 from sqlalchemy.orm import Session
 
+from chronos.analysis.agent_runner import run_repository_agents
 from chronos.analysis.agents import (
     build_outputs,
     build_project_summary,
@@ -42,6 +43,7 @@ def run_analysis_job(job_id: str) -> None:
         repositories = db.query(Repository).filter(Repository.id.in_(job.repository_ids)).all()
         project_payloads: list[dict] = []
         skill_payloads: list[dict] = []
+        agent_output_payloads: list[dict] = []
 
         for index, repository in enumerate(repositories):
             base_progress = index / max(len(repositories), 1)
@@ -53,6 +55,7 @@ def run_analysis_job(job_id: str) -> None:
             )
             result = _analyze_single_repository(db, job, repository)
             evidence_map = _persist_evidence(db, job, repository, result)
+            agent_output_payloads.extend(_agent_generated_outputs(result, evidence_map, repository.full_name))
             project_payload = build_project_summary(result, evidence_map)
             project = ProjectSummary(
                 user_id=job.user_id,
@@ -74,7 +77,7 @@ def run_analysis_job(job_id: str) -> None:
             db.commit()
 
         _update_job(db, job, progress=0.86, message="Generating career outputs")
-        for output in build_outputs(project_payloads, skill_payloads):
+        for output in [*build_outputs(project_payloads, skill_payloads), *agent_output_payloads]:
             if output["evidence_ids"]:
                 db.add(GeneratedOutput(user_id=job.user_id, **output))
         _update_job(
@@ -118,7 +121,8 @@ def _analyze_single_repository(db: Session, job: AnalysisJob, repository: Reposi
         args["depth"] = settings.git_clone_depth
     try:
         Repo.clone_from(clone_url, repo_path, **args)
-        return analyze_repository(repo_path, repository.full_name, repository.description)
+        result = analyze_repository(repo_path, repository.full_name, repository.description)
+        return run_repository_agents(repo_path, result, settings)
     except Exception:
         return analyze_metadata_only(repository.full_name, repository.description, repository.language)
     finally:
@@ -149,6 +153,59 @@ def _persist_evidence(db: Session, job: AnalysisJob, repository: Repository, res
         evidence_map[candidate.local_id] = item.id
     db.commit()
     return evidence_map
+
+
+def _agent_generated_outputs(result, evidence_map: dict[str, str], repository_name: str) -> list[dict]:
+    output_payload = result.agent_outputs.get("output_writer_agent")
+    if not isinstance(output_payload, dict):
+        return []
+
+    generated = []
+    for output_type, title in {
+        "resume_bullets": "AI-written resume bullets",
+        "linkedin_section": "AI-written LinkedIn section",
+        "star_stories": "AI-written STAR stories",
+        "interview_prep": "AI-written interview prep",
+        "portfolio_descriptions": "AI-written portfolio descriptions",
+    }.items():
+        content = output_payload.get(output_type)
+        if not content:
+            continue
+        evidence_ids = _map_agent_output_evidence(content, evidence_map)
+        if not evidence_ids:
+            continue
+        generated.append(
+            {
+                "type": f"agent_{output_type}",
+                "title": f"{title}: {repository_name}",
+                "content": content,
+                "evidence_ids": evidence_ids,
+            }
+        )
+    return generated
+
+
+def _map_agent_output_evidence(content, evidence_map: dict[str, str]) -> list[str]:
+    local_ids: list[str] = []
+
+    def walk(value) -> None:
+        if isinstance(value, dict):
+            for key, nested in value.items():
+                if key in {"evidence_local_ids", "evidence_ids"} and isinstance(nested, list):
+                    local_ids.extend(str(item) for item in nested)
+                else:
+                    walk(nested)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(content)
+    mapped = []
+    for local_id in local_ids:
+        evidence_id = evidence_map.get(local_id)
+        if evidence_id and evidence_id not in mapped:
+            mapped.append(evidence_id)
+    return mapped
 
 
 def _clone_url_for_repository(db: Session, repository: Repository) -> str | None:

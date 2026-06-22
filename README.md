@@ -15,13 +15,14 @@ The MVP is intentionally usable without live credentials: if GitHub OAuth or LLM
 ```powershell
 npm install
 uv sync --extra dev --cache-dir .uv-cache
-npm run dev
+uv run chronos-dev
 ```
 
-In a second terminal:
+Or run the API and web app manually in separate terminals:
 
 ```powershell
-uv run --cache-dir .uv-cache uvicorn chronos.main:app --app-dir apps/api --reload --port 8000
+uv run chronos-api
+uv run chronos-web
 ```
 
 Open `http://localhost:3000`.
@@ -64,9 +65,36 @@ http://localhost:8000/auth/github/callback
 
 Set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. Public repositories use `public_repo`; private repositories are requested only when the user starts the login flow with private access enabled. OAuth is optional and not required for local PAT-based analysis.
 
-## Azure OpenAI
+## AI Agent Analysis
 
-Chronos uses Azure OpenAI by default when these values are present in your ignored local `.env` file:
+Chronos runs prompt-driven repository agents during analysis. The deterministic scanner first extracts git, file, manifest, test, CI/CD, and snippet evidence. Then specialized agents read that evidence and return structured JSON that is merged back into projects, skills, timelines, outputs, and evidence traces.
+
+Prompt files live in:
+
+```text
+apps/api/chronos/analysis/prompts/
+```
+
+Agent orchestration lives in:
+
+```text
+apps/api/chronos/analysis/agent_runner.py
+apps/api/chronos/analysis/context.py
+```
+
+Configured agents:
+
+- Repository Agent
+- Contribution Agent
+- Feature Reconstruction Agent
+- Architecture Agent
+- DevOps Agent
+- Testing Agent
+- Timeline Agent
+- Skill Extraction Agent
+- Output Writer Agent
+
+Chronos uses Azure OpenAI by default when these values are present in your ignored local `.env` file. The heavy model is used for deep repository, contribution, architecture, feature, and output-writing work:
 
 ```powershell
 CHRONOS_LLM_PROVIDER=azure_openai
@@ -78,6 +106,17 @@ AZURE_OPENAI_MODEL=gpt-5.5
 ```
 
 Use the Azure resource root URL for `AZURE_OPENAI_ENDPOINT`, not the full `/openai/responses?...` URL. `AZURE_OPENAI_DEPLOYMENT` is the Azure deployment name passed to the SDK as the model value.
+
+Optionally configure an explicit light model for faster subagents such as DevOps, Testing, Timeline, and Skill Extraction:
+
+```powershell
+AZURE_OPENAI_LIGHT_API_KEY=your-light-model-key
+AZURE_OPENAI_LIGHT_ENDPOINT=https://your-light-resource.openai.azure.com/
+AZURE_OPENAI_LIGHT_API_VERSION=2025-01-01-preview
+AZURE_OPENAI_LIGHT_DEPLOYMENT=gpt-4o
+```
+
+If the light model is absent, all agents use the heavy Azure deployment. If no Azure keys are present, Chronos uses deterministic mock agent outputs so local development still works.
 
 If your Azure deployment is pinned to another preview version, set `AZURE_OPENAI_API_VERSION` to the version shown in Azure AI Foundry or the Azure OpenAI resource sample code.
 
