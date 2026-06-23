@@ -219,6 +219,21 @@ def create_analysis_job(
     return job
 
 
+@app.get("/analysis/jobs", response_model=list[AnalysisJobOut])
+def list_analysis_jobs(
+    limit: int = Query(default=10, ge=1, le=50),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_or_create_user),
+) -> list[AnalysisJob]:
+    return (
+        db.query(AnalysisJob)
+        .filter(AnalysisJob.user_id == user.id)
+        .order_by(AnalysisJob.created_at.desc(), AnalysisJob.id.desc())
+        .limit(limit)
+        .all()
+    )
+
+
 @app.get("/analysis/jobs/{job_id}", response_model=AnalysisJobOut)
 def get_analysis_job(
     job_id: str,

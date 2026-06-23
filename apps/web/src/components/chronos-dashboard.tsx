@@ -32,12 +32,13 @@ import { Panel, PanelBody, PanelHeader } from "@/components/ui/panel";
 const STABLE_NODE_TYPES: NodeTypes = {};
 const STABLE_EDGE_TYPES: EdgeTypes = {};
 const EMPTY_REPOS: Repository[] = [];
+const EMPTY_JOBS: AnalysisJob[] = [];
 
 export function ChronosDashboard() {
   const queryClient = useQueryClient();
   const [selectedRepoIds, setSelectedRepoIds] = useState<number[]>([]);
   const [selectionTouched, setSelectionTouched] = useState(false);
-  const [jobId, setJobId] = useState<string | null>(null);
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [activeEvidence, setActiveEvidence] = useState<Evidence | null>(null);
   const [chatText, setChatText] = useState("What did I actually build?");
   const [chatAnswer, setChatAnswer] = useState<string>("");
@@ -48,10 +49,21 @@ export function ChronosDashboard() {
   const accountsQuery = useQuery({ queryKey: ["accounts"], queryFn: api.accounts });
   const profileQuery = useQuery({ queryKey: ["profile"], queryFn: api.profile });
   const agentsQuery = useQuery({ queryKey: ["agents"], queryFn: api.agents });
+  const jobsQuery = useQuery({
+    queryKey: ["jobs"],
+    queryFn: api.jobs,
+    refetchInterval: (query) =>
+      query.state.data?.some((item) => item.status === "queued" || item.status === "running") ? 1600 : false
+  });
+  const jobs = jobsQuery.data ?? EMPTY_JOBS;
+  const attachedJobId = useMemo(() => {
+    const activeJob = jobs.find((item) => item.status === "queued" || item.status === "running");
+    return selectedJobId ?? activeJob?.id ?? jobs[0]?.id ?? null;
+  }, [jobs, selectedJobId]);
   const jobQuery = useQuery({
-    queryKey: ["job", jobId],
-    queryFn: () => api.job(jobId as string),
-    enabled: Boolean(jobId),
+    queryKey: ["job", attachedJobId],
+    queryFn: () => api.job(attachedJobId as string),
+    enabled: Boolean(attachedJobId),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
       return status === "completed" || status === "failed" ? false : 1200;
@@ -60,7 +72,10 @@ export function ChronosDashboard() {
 
   const startJob = useMutation({
     mutationFn: api.startJob,
-    onSuccess: (job) => setJobId(job.id)
+    onSuccess: (job) => {
+      setSelectedJobId(job.id);
+      queryClient.invalidateQueries({ queryKey: ["jobs"] });
+    }
   });
   const updateRepoSelection = useMutation({
     mutationFn: ({ id, selected }: { id: number; selected: boolean }) => api.updateRepositorySelection(id, selected),
@@ -124,6 +139,7 @@ export function ChronosDashboard() {
   useEffect(() => {
     if (job?.status === "completed") {
       queryClient.invalidateQueries({ queryKey: ["profile"] });
+      queryClient.invalidateQueries({ queryKey: ["jobs"] });
     }
   }, [job?.status, queryClient]);
 
@@ -152,7 +168,7 @@ export function ChronosDashboard() {
             starting={startJob.isPending}
             updatingRepoId={updateRepoSelection.variables?.id}
           />
-          <JobProgress job={job} />
+          <JobProgress job={job} recentJobs={jobs} onSelectJob={setSelectedJobId} />
           <AgentSystemPanel agents={agentsQuery.data ?? []} loading={agentsQuery.isLoading} />
         </aside>
 
@@ -382,8 +398,17 @@ function RepoSelector({
   );
 }
 
-function JobProgress({ job }: { job?: AnalysisJob }) {
+function JobProgress({
+  job,
+  recentJobs,
+  onSelectJob
+}: {
+  job?: AnalysisJob;
+  recentJobs: AnalysisJob[];
+  onSelectJob: (id: string) => void;
+}) {
   const trace = (job?.trace ?? []).slice(-7);
+  const recent = recentJobs.slice(0, 4);
   return (
     <Panel>
       <PanelHeader className="flex items-center justify-between">
@@ -425,6 +450,28 @@ function JobProgress({ job }: { job?: AnalysisJob }) {
             </div>
           ))}
         </div>
+        {recent.length ? (
+          <div className="mt-3 border-t border-chronos-line pt-3">
+            <div className="mb-2 text-xs font-medium text-chronos-text">Recent</div>
+            <div className="space-y-1">
+              {recent.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelectJob(item.id)}
+                  className={`flex w-full items-center justify-between gap-2 rounded-chronos px-3 py-2 text-left text-xs transition ${
+                    item.id === job?.id ? "bg-chronos-blue/15 text-chronos-text" : "bg-chronos-panel2 text-chronos-muted hover:text-chronos-text"
+                  }`}
+                >
+                  <span className="truncate">{item.message}</span>
+                  <span className={item.status === "completed" ? "text-chronos-teal" : item.status === "failed" ? "text-chronos-rose" : "text-chronos-amber"}>
+                    {item.status}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </PanelBody>
     </Panel>
   );

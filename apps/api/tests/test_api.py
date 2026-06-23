@@ -1,7 +1,9 @@
+from datetime import datetime
+
 from fastapi.testclient import TestClient
 
 from chronos.main import app
-from chronos.models import GitHubAccount, Repository, User
+from chronos.models import AnalysisJob, GitHubAccount, Repository, User
 
 
 def test_health_endpoint() -> None:
@@ -123,6 +125,46 @@ def test_repository_selection_can_be_persisted(db_session) -> None:
     assert response.status_code == 200
     assert response.json()["selected"] is True
     assert repo.selected is True
+
+
+def test_analysis_jobs_endpoint_lists_recent_jobs(db_session) -> None:
+    user = User(name="Local Dev")
+    other_user = User(name="Other Dev")
+    db_session.add_all([user, other_user])
+    db_session.flush()
+    first_job = AnalysisJob(
+        user_id=user.id,
+        status="completed",
+        message="Finished",
+        repository_ids=[1],
+        created_at=datetime(2026, 1, 1, 9, 0, 0),
+    )
+    second_job = AnalysisJob(
+        user_id=user.id,
+        status="completed",
+        message="Analyzed",
+        repository_ids=[2],
+        repository_status={"2": {"repository_id": 2, "status": "completed"}},
+        created_at=datetime(2026, 1, 1, 10, 0, 0),
+    )
+    other_job = AnalysisJob(
+        user_id=other_user.id,
+        status="completed",
+        message="Hidden",
+        repository_ids=[3],
+        created_at=datetime(2026, 1, 1, 11, 0, 0),
+    )
+    db_session.add_all([first_job, second_job, other_job])
+    db_session.commit()
+
+    with TestClient(app) as client:
+        client.cookies.set("chronos_user_id", str(user.id))
+        response = client.get("/analysis/jobs")
+
+    assert response.status_code == 200
+    jobs = response.json()
+    assert [job["id"] for job in jobs] == [second_job.id, first_job.id]
+    assert jobs[0]["repository_status"]["2"]["status"] == "completed"
 
 
 def test_chat_endpoint_uses_career_memory_service(monkeypatch) -> None:

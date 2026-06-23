@@ -187,6 +187,7 @@ export const api = {
     }),
   profile: () => request<CareerProfile>("/career/profile"),
   agents: () => request<AgentCatalogItem[]>("/analysis/agents"),
+  jobs: () => request<AnalysisJob[]>("/analysis/jobs"),
   startJob: (repositoryIds: number[]) =>
     request<AnalysisJob>("/analysis/jobs", {
       method: "POST",
